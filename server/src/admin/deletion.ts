@@ -147,10 +147,11 @@ const outstanding = async (c: PoolClient, userId: string): Promise<Awaited_[]> =
  * vaults, which is the whole reason the tombstone is a shared singleton rather than a
  * per-account marker.
  *
- * Then the nodes, in the order `removeNodesByDepth` demands — a vault cannot be emptied
- * top-down, and vaults themselves refuse to go while they hold anything (the `CASCADE` from
- * `users` reaches them, not through them). Once the tree is gone the single `DELETE FROM
- * users` carries the vaults, devices, claims and memberships with it.
+ * Then the shares this account started, which have to go before the folders they name and
+ * after what they mark — see `dropOwnShares`. Then the nodes, in the order `removeNodesByDepth`
+ * demands — a vault cannot be emptied top-down, and vaults themselves refuse to go while they
+ * hold anything (the `CASCADE` from `users` reaches them, not through them). Once the tree is
+ * gone the single `DELETE FROM users` carries the vaults, devices, claims and memberships with it.
  */
 const finish = async (c: PoolClient, userId: string): Promise<void> => {
   await c.query(
@@ -158,6 +159,8 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
       WHERE v.author_id = $1`,
     [userId, TOMBSTONE],
   );
+
+  await dropOwnShares(c, userId);
 
   const doomed = await c.query<{ id: string; vaultId: string; depth: number }>(
     `SELECT n.id, n.vault_id AS "vaultId", ${DEPTH} AS depth
@@ -167,5 +170,60 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
   );
   await removeNodesByDepth(c, doomed.rows);
 
+  // Its departures from other people's shares finish here. `begin` started them, and the pass a
+  // client would run to convert the copy is moot — the copy has just gone, and with it every
+  // mark. Left unfinished, a membership in a share that still lives refuses to be deleted, so an
+  // account that had merely joined somebody's folder could not be deleted either.
+  await c.query(
+    `UPDATE share_members SET left_at = now()
+      WHERE user_id = $1 AND finalization_started_at IS NOT NULL AND left_at IS NULL`,
+    [userId],
+  );
+
   await c.query(`DELETE FROM users WHERE id = $1`, [userId]);
+};
+
+/**
+ * Remove the shares this account started, and the part of its tree that stands in their way.
+ *
+ * **A share and its folder hold each other.** The row names its root folder
+ * (`shares.subtree_node_id`, no cascade) and every node still carrying the mark names the row
+ * (`nodes.share_id`, RESTRICT). Ending a share keeps the row — offline participants learn of it
+ * from their delta — and other people's copies are cleared by their own finalization, which is
+ * what `outstanding` waited for. The initiator's own copy is never cleared: their client would
+ * do it, and this account has no client any more. So neither the folder nor the row could go
+ * first, and an account that had shared anything, even once, could not be deleted.
+ *
+ * The order that loosens the knot is docs/11's. Each step is one the schema already accepts for
+ * its own reason, noted where it is taken.
+ */
+const dropOwnShares = async (c: PoolClient, userId: string): Promise<void> => {
+  // The interior is this account's own nodes, and nothing but its parents names them.
+  const interior = await c.query<{ id: string; vaultId: string; depth: number }>(
+    `SELECT n.id, n.vault_id AS "vaultId", ${DEPTH} AS depth
+       FROM nodes n
+       JOIN shares s ON s.initiator_vault_id = n.vault_id AND n.ancestry @> ARRAY[s.subtree_node_id]
+      WHERE s.initiator_id = $1`,
+    [userId],
+  );
+  await removeNodesByDepth(c, interior.rows);
+
+  // The root's name was under `KV` throughout (SH-01), so unmarking it is the initiator's own
+  // finalization of a now-empty folder — the schema asks nothing more of one.
+  await c.query(
+    `UPDATE nodes n SET share_id = NULL, share_item_id = NULL
+       FROM shares s
+      WHERE s.initiator_id = $1 AND n.share_id = s.id
+        AND n.vault_id = s.initiator_vault_id AND n.id = s.subtree_node_id`,
+    [userId],
+  );
+  // With no mark of theirs left, the initiator's departure may be recorded — and a membership
+  // that has finished is the only kind the cascade below is allowed to take.
+  await c.query(
+    `UPDATE share_members m SET left_at = now()
+       FROM shares s
+      WHERE s.id = m.share_id AND s.initiator_id = $1 AND m.user_id = $1 AND m.left_at IS NULL`,
+    [userId],
+  );
+  await c.query(`DELETE FROM shares WHERE initiator_id = $1`, [userId]);
 };

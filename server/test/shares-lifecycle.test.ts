@@ -1308,6 +1308,21 @@ describe('a departure ends a share whichever door it came through', () => {
     ]);
     assert.equal(state!.state, 'active');
   });
+
+  it('ends a share somebody was invited to and never answered, withdrawing the invitation', async () => {
+    // Ending used to start a departure for every member not yet leaving — the invitee too, and
+    // the schema refuses a departure for somebody who never joined, so the whole ending failed.
+    const { shareId } = await invitedShare('ends-with-invitation');
+    const r = await leaveBegin(shareId, w.access);
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal(r.json().ended, true, 'the initiator leaving ends it (SH-17)');
+
+    const invitation = await w.db.one(`SELECT 1 AS x FROM share_members WHERE share_id = $1 AND user_id = $2`, [
+      shareId,
+      w.strangerId,
+    ]);
+    assert.equal(invitation, undefined, 'withdrawn, as the initiator withdrawing it would have done');
+  });
 });
 
 describe('finishing a departure that was interrupted', () => {

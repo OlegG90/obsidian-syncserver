@@ -463,6 +463,78 @@ describe('deleting an account, which is a procedure', () => {
     assert.equal(surviving!.n, '1', 'and the other account still has its history');
   });
 
+  it('takes an account that shared folders, with the shares it started', async () => {
+    // Found by deleting a real account: it had shared two folders, everybody else had left
+    // both, so nothing was outstanding — and `finish` still died on a foreign key. A share row
+    // outlives its ending and names its root folder, and the initiator's own copy keeps the
+    // mark, which nobody but their client could ever clear. So an account that had shared
+    // anything, once, could never be deleted; the console got a 500 and the account stayed.
+    const doomed = await makeAccount(`sharer-${randomUUID()}`, 'user');
+    const { vaultId } = await vaultWithAFile(doomed.id, doomed.token);
+    const auth = { authorization: `Bearer ${doomed.token}` };
+    const vault = (await db.one<{ root: string; key: string }>(
+      `SELECT root_node_id AS root, vault_key_id AS key FROM vaults WHERE id = $1`, [vaultId]))!;
+
+    const folder = async (name: string, parent: string, keyId: string) => {
+      const r = await app.inject({
+        method: 'POST', url: `/vaults/${vaultId}/nodes`, headers: auth,
+        payload: {
+          parent_id: parent, type: 'folder', mtime: new Date().toISOString(),
+          name_enc: Buffer.from(name).toString('base64'),
+          name_hmac: createHash('sha256').update(Buffer.from(name)).digest('hex'),
+          name_key_id: keyId,
+        },
+      });
+      assert.equal(r.statusCode, 201, r.body);
+      return r.json().node_id as string;
+    };
+    const open = async (nodeId: string) => {
+      const r = await app.inject({
+        method: 'POST', url: '/shares', headers: auth,
+        payload: {
+          vault_id: vaultId, node_id: nodeId, subtree_key_id: randomUUID(),
+          wrapped_key_initiator: Buffer.alloc(60, 7).toString('base64'),
+        },
+      });
+      assert.equal(r.statusCode, 201, r.body);
+      return r.json().share_id as string;
+    };
+
+    // One share that lived: its interior re-keyed under KS, then activated.
+    const lived = await folder(`lived-${randomUUID()}`, vault.root, vault.key);
+    const inside = await folder(`inside-${randomUUID()}`, lived, vault.key);
+    const livedShare = await open(lived);
+    const ks = (await db.one<{ id: string }>(`SELECT subtree_key_id AS id FROM shares WHERE id = $1`, [livedShare]))!.id;
+    const prepared = await app.inject({
+      method: 'POST', url: `/shares/${livedShare}/prepare`, headers: auth,
+      payload: { items: [{
+        node_id: inside, name_enc: Buffer.from('ks').toString('base64'),
+        name_hmac: createHash('sha256').update(Buffer.from('ks')).digest('hex'), name_key_id: ks,
+      }] },
+    });
+    assert.equal(prepared.statusCode, 204, prepared.body);
+    const active = await app.inject({ method: 'POST', url: `/shares/${livedShare}/activate`, headers: auth });
+    assert.equal(active.statusCode, 200, active.body);
+
+    // And one cancelled before it began: its row names the folder all the same.
+    const never = await folder(`never-${randomUUID()}`, vault.root, vault.key);
+    const neverShare = await open(never);
+    const cancelled = await app.inject({ method: 'POST', url: `/shares/${neverShare}/cancel`, headers: auth });
+    assert.equal(cancelled.statusCode, 204, cancelled.body);
+
+    const r = await app.inject({ method: 'POST', url: `/admin/accounts/${doomed.id}/deletion`, headers: asAdmin() });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal(r.json().finished, true, 'nobody else held a copy, so there was nothing to wait for');
+
+    assert.equal(await db.one(`SELECT 1 AS x FROM users WHERE id = $1`, [doomed.id]), undefined);
+    assert.equal(await db.one(`SELECT 1 AS x FROM vaults WHERE id = $1`, [vaultId]), undefined);
+    assert.equal(
+      await db.one(`SELECT 1 AS x FROM shares WHERE id = ANY($1::uuid[])`, [[livedShare, neverShare]]),
+      undefined,
+      'the shares it started go with it — there is no folder left for them to name',
+    );
+  });
+
   it('refuses to delete an unclaimed invitation, and the tombstone', async () => {
     const invited = await app.inject({
       method: 'POST', url: '/admin/invitations', headers: asAdmin(),
