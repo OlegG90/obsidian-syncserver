@@ -65,6 +65,15 @@ describe('a share may not overlap another, in either direction', () => {
   it('leaves everything unrelated alone', () => {
     assert.deepEqual(shareableFolders(folders, synced, ['Work']), ['Personal']);
   });
+
+  it('offers the folder of a share of mine that stopped in preparing — and nothing around it', () => {
+    // Sharing it again is the one way to finish it: nothing else can start over a marked
+    // folder, and a half-prepared share cannot be cancelled. Its neighbours stay refused for
+    // the same reason any share's do.
+    const offered = shareableFolders(folders, synced, ['Work'], ['Work']);
+    assert.ok(offered.includes('Work'), 'the unfinished folder itself is offered');
+    assert.ok(!offered.includes('Work/Notes'), 'what is inside it is still in the way');
+  });
 });
 
 describe('holdsSynced is the predicate the refusal used, not a second one', () => {

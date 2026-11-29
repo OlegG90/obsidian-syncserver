@@ -549,7 +549,10 @@ export class Panels {
    */
   shareControl(host: HTMLElement, flow: ShareFlow, joined: readonly ShareRow[]): void {
     host.empty();
-    const { offered, reason } = flow.shareable(joined.flatMap((s) => (s.folder ? [s.folder] : [])));
+    const { offered, reason } = flow.shareable(
+      joined.flatMap((s) => (s.folder ? [s.folder] : [])),
+      joined.flatMap((s) => (s.folder && s.isInitiator && s.state === 'preparing' ? [s.folder] : [])),
+    );
 
     const setting = new Setting(host).setName('Share a folder');
     if (offered.length === 0) {

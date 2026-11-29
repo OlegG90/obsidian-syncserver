@@ -42,15 +42,22 @@ const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b
  * `folders` is what exists in the vault, `syncedPaths` is what the server knows, and `shared`
  * is what is already in a share — which the caller has from the share list, because a share
  * ended by somebody else while this screen was closed must not still be filtered against.
+ *
+ * `unfinished` is the exception, and only for the folder itself: this account's own share that
+ * stopped in `preparing`. Sharing that folder again finishes it (`sharing.ts`), and it is the
+ * only way out — the folder carries the mark, so nothing else can start over it, and a
+ * half-prepared share cannot be cancelled. Hiding it here would leave the folder stuck with no
+ * button that reaches it.
  */
 export const shareableFolders = (
   folders: readonly string[],
   syncedPaths: readonly string[],
   shared: readonly string[],
+  unfinished: readonly string[] = [],
 ): string[] =>
   folders
     .filter((f) => holdsSynced(f, syncedPaths))
-    .filter((f) => !shared.some((s) => overlaps(f, s)))
+    .filter((f) => unfinished.includes(f) || !shared.some((s) => overlaps(f, s)))
     .sort((a, b) => a.localeCompare(b));
 
 /**

@@ -368,10 +368,10 @@ export const activateShare = async (
   // The schema checks the same set again, and when the two disagree — or a write lands
   // between them — its sentence is the answer. Unguarded, that reached the person as a bare
   // `500 unknown` while the database log named the very node at fault.
-  const out = await txGuarded(db, async (c) => {
+  return txGuarded(db, async (c) => {
     await c.query(`UPDATE shares SET state = 'active' WHERE id = $1`, [shareId]);
+    return { state: 'active' };
   });
-  return out ?? { state: 'active' };
 };
 
 /**

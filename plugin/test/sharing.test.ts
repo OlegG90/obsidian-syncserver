@@ -18,6 +18,7 @@ import type { FinalizeNode, PreparationEntry } from '../src/api/client.js';
 import { VaultScopes, type ShareKeyDeps } from '../src/share-keys.js';
 import { createAccount, unwrapIdentity } from '../src/crypto/account.js';
 import { newShareKey, unwrapShareKey, wrapShareKey } from '../src/crypto/share.js';
+import { basePath } from '../src/engine/rename.js';
 import {
   inviteTo,
   preparationPlan,
@@ -55,9 +56,8 @@ interface Trashed {
 const preparationRows = (
   vaultKey: Uint8Array,
   tree: readonly SharedNode[],
-  opts: { root?: string; history?: Record<string, string[]>; trash?: readonly Trashed[] } = {},
+  opts: { history?: Record<string, string[]>; trash?: readonly Trashed[] } = {},
 ): PreparationEntry[] => {
-  const prefix = `${opts.root ?? 'Team'}/`;
   const row = (nodeId: string, name: string, sha256: string | null, deleted: boolean): PreparationEntry => {
     const { name_enc, name_key_id } = nameUnder(vaultKey, VAULT_SCOPE, name);
     return {
@@ -73,8 +73,8 @@ const preparationRows = (
   };
   return [
     ...tree
-      .filter((n) => n.path.startsWith(prefix))
-      .map((n) => row(n.nodeId, n.path.slice(n.path.lastIndexOf('/') + 1), n.address, false)),
+      .filter((n) => n.path.startsWith('Team/'))
+      .map((n) => row(n.nodeId, basePath(n.path), n.address, false)),
     ...(opts.trash ?? []).map((t) => row(t.nodeId, t.name, t.sha256, true)),
   ];
 };
@@ -146,8 +146,13 @@ describe('what preparation must convert', () => {
 const harness = (
   vaultKey: Uint8Array,
   contentKey: Uint8Array,
-  history: Record<string, string[]> = {},
-  opts: { tree?: readonly SharedNode[]; trash?: readonly Trashed[] } = {},
+  opts: {
+    /** The versions behind each head, which only the server can name. */
+    history?: Record<string, string[]>;
+    trash?: readonly Trashed[];
+    /** A share of this account over a folder that stopped in `preparing`. */
+    stopped?: { shareId: string; rootNodeId: string; shareKey: Uint8Array };
+  } = {},
 ) => {
   const prepared: { shareId: string; items: unknown[] }[] = [];
   const created: Record<string, string>[] = [];
@@ -164,8 +169,8 @@ const harness = (
       },
       // What the client cannot see for itself: the trash, and the versions behind each head.
       preparationOwed: async () =>
-        preparationRows(vaultKey, opts.tree ?? [node('Team'), node('Team/a.md', 'addr-a')], {
-          history,
+        preparationRows(vaultKey, [node('Team'), node('Team/a.md', 'addr-a')], {
+          history: opts.history ?? {},
           trash: opts.trash ?? [],
         }),
       activateShare: async () => {
@@ -180,7 +185,20 @@ const harness = (
         ),
       recipientPubkey: async () => ({ user_id: 'u1', pubkey: '' }),
       invite: async () => undefined,
+      // Nothing half-built unless a test says so: a stopped share and the key it was built under.
+      shares: async () => ({
+        joined: opts.stopped
+          ? [{ share_id: opts.stopped.shareId, vault_id: 'vault-1', is_initiator: true, state: 'preparing', root_node_id: opts.stopped.rootNodeId }]
+          : [],
+        invitations: [],
+      }),
     } as unknown as SharingDeps['client'],
+    scopes: {
+      shareKey: (shareId: string) => {
+        if (shareId !== opts.stopped?.shareId) throw new Error('this device holds no key for that share');
+        return { keyId: SHARE_SCOPE, key: opts.stopped.shareKey };
+      },
+    },
     read: async () => utf8('the plaintext'),
     vaultId: 'vault-1',
     vaultKey,
@@ -245,7 +263,7 @@ describe('opening a share', () => {
     // revisions behind it exist only on the server, and activation refuses until each has an
     // envelope under KS. The tag stays with the head alone — a superseded version's
     // plaintext is not on disk to compute one over.
-    const h = harness(vaultKey, contentKey, { 'node:Team/a.md': ['addr-old-1', 'addr-old-2'] });
+    const h = harness(vaultKey, contentKey, { history: { 'node:Team/a.md': ['addr-old-1', 'addr-old-2'] } });
     const { shareKey } = await shareFolder(h.deps, 'Team', tree);
 
     const items = h.prepared[0]!.items as {
@@ -266,7 +284,7 @@ describe('opening a share', () => {
   });
 
   it('prepares the trash too: a name under KS and an envelope, but no tag', async () => {
-    const h = harness(vaultKey, contentKey, {}, {
+    const h = harness(vaultKey, contentKey, {
       trash: [
         { nodeId: 'gone-folder', name: 'old', sha256: null },
         { nodeId: 'gone-file', name: 'draft.md', sha256: 'addr-gone' },
@@ -294,6 +312,33 @@ describe('opening a share', () => {
     assert.deepEqual(unwrapContentKey(shareKey, file!.blob_envelopes![0]!.wrapped_key), contentKey);
     assert.equal(file!.dedup_tags, undefined, 'no tag: its plaintext is not on disk');
     assert.equal(read, 1);
+  });
+
+  it('finishes a share of the same folder that stopped in preparing, under the key it began with', async () => {
+    // The incident: a share left in `preparing` marks the folder, so a second share over it is
+    // refused — and once a batch has landed it cannot be cancelled either. Sharing the folder
+    // again is the button a person has, so it resumes rather than starting over.
+    const before = newShareKey();
+    const h = harness(vaultKey, contentKey, {
+      stopped: { shareId: 'share-stopped', rootNodeId: 'node:Team', shareKey: before },
+    });
+    const out = await shareFolder(h.deps, 'Team', tree);
+
+    assert.equal(h.created.length, 0, 'no second share is opened over the folder');
+    assert.equal(out.shareId, 'share-stopped');
+    assert.deepEqual(out.shareKey, before, 'the key the first attempt wrapped, so nothing it prepared is lost');
+    const items = h.prepared[0]!.items as { name_enc: string }[];
+    assert.equal(decryptName(before, items[0]!.name_enc), 'a.md');
+    assert.equal(h.activated(), 1);
+  });
+
+  it('opens a new share when the unfinished one is over a different folder', async () => {
+    const h = harness(vaultKey, contentKey, {
+      stopped: { shareId: 'share-elsewhere', rootNodeId: 'node:Other', shareKey: newShareKey() },
+    });
+    const out = await shareFolder(h.deps, 'Team', tree);
+    assert.equal(h.created.length, 1);
+    assert.equal(out.shareId, 'share-1');
   });
 
   it('activates only after everything is prepared', async () => {

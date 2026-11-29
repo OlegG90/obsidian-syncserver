@@ -98,15 +98,29 @@ export const preparationPlan = (
           `then share the folder again.`,
       );
     }
-    return {
-      nodeId: n.node_id,
-      path: here?.path ?? name,
-      name,
-      address,
-      history: n.history_needing_material,
-      deleted: n.deleted,
-    };
+    return planned(n, name, address, here?.path);
   });
+
+/**
+ * One server row as a conversion performs it — the shape both directions share.
+ *
+ * A trashed node has no path and needs none: nothing reads its plaintext, so the name stands in.
+ * Preparing and leaving differ only in which material the server says is still owed, and that
+ * is the `address` the caller passes.
+ */
+export const planned = (
+  row: { node_id: string; history_needing_material: string[]; deleted: boolean },
+  name: string,
+  address: string | null,
+  path: string | undefined,
+): PlannedItem => ({
+  nodeId: row.node_id,
+  path: path ?? name,
+  name,
+  address,
+  history: row.history_needing_material,
+  deleted: row.deleted,
+});
 
 /** What `shareFolder` needs that it cannot know: the vault, its keys, and a way to talk. */
 export interface SharingDeps {
@@ -119,7 +133,16 @@ export interface SharingDeps {
     | 'blobKeys'
     | 'recipientPubkey'
     | 'invite'
+    | 'shares'
   >;
+  /**
+   * This opening's share keys — where a share that stopped in `preparing` finds its `KS` again.
+   * The initiator's copy is offered with the vault's scopes for as long as the share is theirs.
+   *
+   * `VaultScopes.shareKey`, spelled out rather than picked for the reason `requireEveryNameReadable`
+   * gives: `share-keys` imports this module.
+   */
+  scopes: { shareKey(shareId: string): { keyId: string; key: Uint8Array } };
   /** Reads a file's plaintext from this device — the dedup tag is over the plaintext. */
   read(path: string): Promise<Uint8Array>;
   vaultId: string;
@@ -145,9 +168,9 @@ const BATCH = 50;
  * Open a share over a folder this account owns, prepare its interior, and activate it.
  *
  * Activation is the point of no return for invitations, not for the data: a share that
- * cannot be activated is still `preparing`, and the initiator can cancel it and lose
- * nothing. So the order here is deliberate — everything that can fail happens before
- * anybody has been asked to join.
+ * cannot be activated is still `preparing`, and running this again over the same folder picks
+ * it up where it stopped. So the order here is deliberate — everything that can fail happens
+ * before anybody has been asked to join.
  */
 export const shareFolder = async (
   deps: SharingDeps,
@@ -157,15 +180,7 @@ export const shareFolder = async (
   const rootNode = nodes.find((n) => n.path === root);
   if (!rootNode) throw new Error(`the folder to share is not on the server yet: ${root || '(vault root)'}`);
 
-  const shareKey = newShareKey();
-  const scopeId = deps.newScopeId();
-
-  const { share_id: shareId } = await deps.client.createShare({
-    vault_id: deps.vaultId,
-    node_id: rootNode.nodeId,
-    subtree_key_id: scopeId,
-    wrapped_key_initiator: wrapShareKey(deps.vaultKey, shareKey),
-  });
+  const { shareId, shareKey, scopeId } = (await resumable(deps, rootNode.nodeId)) ?? (await opened(deps, rootNode.nodeId));
 
   // Asked only now, because the subtree is marked by creating the share and not before. The
   // tree this client keeps holds the live head of each file; the trash and the versions behind
@@ -192,6 +207,47 @@ export const shareFolder = async (
 
   await deps.client.activateShare(shareId);
   return { shareId, shareKey, scopeId };
+};
+
+/** The share being built, and the key its interior is moving to. */
+interface ShareInProgress {
+  shareId: string;
+  shareKey: Uint8Array;
+  scopeId: string;
+}
+
+/** A new share over the folder: a fresh `KS`, with the initiator's own copy wrapped under `KV`. */
+const opened = async (deps: SharingDeps, rootNodeId: string): Promise<ShareInProgress> => {
+  const shareKey = newShareKey();
+  const scopeId = deps.newScopeId();
+  const { share_id: shareId } = await deps.client.createShare({
+    vault_id: deps.vaultId,
+    node_id: rootNodeId,
+    subtree_key_id: scopeId,
+    wrapped_key_initiator: wrapShareKey(deps.vaultKey, shareKey),
+  });
+  return { shareId, shareKey, scopeId };
+};
+
+/**
+ * This account's share over the same folder that never got past `preparing`, to finish.
+ *
+ * **Sharing a folder again is how a stopped preparation is walked out of.** Anything can stop
+ * one halfway — a lost connection, a refusal, a client that did not yet prepare the trash —
+ * and the folder then carries the mark, so a second `createShare` over it is refused. Nor can
+ * it simply be cancelled once a batch has landed: those names are under `KS`, and a private
+ * node's name must be under `KV`. So the person's own button resumes instead. Preparation is
+ * idempotent by construction (see `BATCH`), and the initiator's copy of `KS` is offered with
+ * the vault's scopes for exactly as long as the share is theirs.
+ */
+const resumable = async (deps: SharingDeps, rootNodeId: string): Promise<ShareInProgress | undefined> => {
+  const stopped = (await deps.client.shares()).joined.find(
+    (s) => s.is_initiator && s.state === 'preparing' && s.root_node_id === rootNodeId,
+  );
+  if (!stopped) return undefined;
+
+  const { key, keyId } = deps.scopes.shareKey(stopped.share_id);
+  return { shareId: stopped.share_id, shareKey: key, scopeId: keyId };
 };
 
 /**

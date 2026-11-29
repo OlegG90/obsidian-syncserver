@@ -125,7 +125,10 @@ export interface ShareFlow {
    * fetched the share list, and a share ended elsewhere while this screen was closed must
    * not still be filtered against.
    */
-  shareable(shared: readonly string[]): { offered: string[]; reason?: string | undefined };
+  shareable(
+    shared: readonly string[],
+    unfinished?: readonly string[],
+  ): { offered: string[]; reason?: string | undefined };
   share(folderPath: string): Promise<void>;
   invite(shareId: string, login: string): Promise<void>;
   /** Answer an invitation from the list this screen was drawn from. */
@@ -204,9 +207,9 @@ export const openShareFlow = (deps: ShareFlowDeps): ShareFlow => {
 
     // Not through `once`: nothing leaves this device, so taking the gate for it would make a
     // folder picker refuse while a sync ran, and there is nothing here for a sync to disturb.
-    shareable(shared) {
+    shareable(shared, unfinished = []) {
       const folders = deps.folders();
-      const offered = shareableFolders(folders, deps.syncedPaths(), shared);
+      const offered = shareableFolders(folders, deps.syncedPaths(), shared, unfinished);
       return { offered, reason: nothingToShare(offered, folders, shared) };
     },
 

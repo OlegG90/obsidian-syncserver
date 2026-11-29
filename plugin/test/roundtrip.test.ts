@@ -37,7 +37,7 @@ import { scopesOf } from './vault-scopes.js';
 import { MemoryStateStore } from '../src/engine/state.js';
 import { newHumanCode, normaliseHumanCode } from '../src/crypto/human-code.js';
 import { session, type Session } from '../src/session/index.js';
-import { wrapShareKey } from '../src/crypto/share.js';
+import { newShareKey, wrapShareKey } from '../src/crypto/share.js';
 import { shareFolder } from '../src/sharing.js';
 import { vaultScopeIdOf } from '../src/share-keys.js';
 import { PushListener } from '../src/obsidian/push.js';
@@ -1304,6 +1304,17 @@ describe('a shared folder whose key this device cannot open, live', () => {
       path: n.path, nodeId: n.nodeId, address: n.address,
     }));
 
+    // A first attempt that stopped right after opening the share — the state the incident left
+    // a folder in. The share marks the folder, so the attempt below must finish this one: a
+    // second share over it is refused, and that is the only button a person has.
+    const stoppedKey = newShareKey();
+    const stopped = await client.createShare({
+      vault_id: shareVaultId,
+      node_id: tree.get(folder)!.nodeId,
+      subtree_key_id: randomUuid(),
+      wrapped_key_initiator: wrapShareKey(kvS, stoppedKey),
+    });
+
     const opened = await client.openVault(shareVaultId);
     const out = await shareFolder(
       {
@@ -1312,12 +1323,15 @@ describe('a shared folder whose key this device cannot open, live', () => {
         vaultId: shareVaultId,
         vaultKey: kvS,
         vaultScopeId: vaultScopeIdOf(opened.scopes),
+        scopes: scopesOf(opened, kvS),
         newScopeId: () => randomUuid(),
       },
       folder,
       nodes,
     );
     shareId = out.shareId;
+    assert.equal(shareId, stopped.share_id, 'the stopped share was finished, not replaced');
+    assert.deepEqual(out.shareKey, stoppedKey, 'under the key it was opened with');
 
     // The fact the exclusion rests on, asserted against the real schema rather than assumed:
     // the ROOT keeps the vault's scope (SH-01) while what is inside it moves to the share's.

@@ -42,7 +42,7 @@ export const shareFrom = async (v: BoundVault, d: VaultShareDeps, folderPath: st
   const tree = await v.engine.readTree();
   const nodes: SharedNode[] = [...tree.entries()].map(([path, n]) => ({ path, nodeId: n.nodeId, address: n.address }));
   const out = await shareFolder(
-    { ...protocolOf(v), read: v.read, newScopeId: d.newScopeId },
+    { ...protocolOf(v), read: v.read, scopes: v.scopes, newScopeId: d.newScopeId },
     folderPath,
     nodes,
   );

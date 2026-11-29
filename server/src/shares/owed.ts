@@ -66,8 +66,8 @@ export const preparationGaps = async (
     // The trash counts. It carries the mark like everything else under the root, and a node
     // restored from it into an active share is propagated to every participant under the name
     // it has — so a name left under `KV` is a folder somebody cannot read, appearing later.
-    // `shares_check_activation_material` asks the same of every marked node; this used to
-    // exempt the trash, so the check here passed and the trigger refused the UPDATE behind it.
+    // `shares_check_activation_material` asks the same of every marked node, and the two must
+    // agree: where they did not, this check passed and the trigger refused the UPDATE behind it.
     if (n.nameKeyId !== keyId) gaps.push({ nodeId: n.nodeId, missing: 'name' });
     // The head and the history are owed different things, and either one missing is the
     // same answer to the caller: this node is not ready.
