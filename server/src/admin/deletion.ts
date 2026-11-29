@@ -170,6 +170,16 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
   );
   await removeNodesByDepth(c, doomed.rows);
 
+  // Its departures from other people's shares finish here. `begin` started them, and the pass a
+  // client would run to convert the copy is moot — the copy has just gone, and with it every
+  // mark. Left unfinished, a membership in a share that still lives refuses to be deleted, so an
+  // account that had merely joined somebody's folder could not be deleted either.
+  await c.query(
+    `UPDATE share_members SET left_at = now()
+      WHERE user_id = $1 AND finalization_started_at IS NOT NULL AND left_at IS NULL`,
+    [userId],
+  );
+
   await c.query(`DELETE FROM users WHERE id = $1`, [userId]);
 };
 
@@ -184,28 +194,11 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
  * do it, and this account has no client any more. So neither the folder nor the row could go
  * first, and an account that had shared anything, even once, could not be deleted.
  *
- * The way through is the one point where the knot is loose:
- *
- * 1. the interior of each share goes — it is this account's own nodes, and nothing names them;
- * 2. the root is unmarked. Its name is under `KV` for the life of the share (SH-01), so this is
- *    the initiator's ordinary finalization of a folder with nothing left inside, and the schema
- *    accepts it as one;
- * 3. the initiator's own departure is recorded (`left_at`), which the schema allows exactly
- *    because no mark of theirs is left — the same evidence a client's finalization leaves;
- * 4. the row goes, with its memberships by cascade. Every share here is terminal by now —
- *    `begin` ended them — and every membership has finished, so nothing refuses.
- *
- * The rows are not kept for anybody: everybody else has finished with them, and the folder they
- * name is about to stop existing.
+ * The order that loosens the knot is docs/11's. Each step is one the schema already accepts for
+ * its own reason, noted where it is taken.
  */
 const dropOwnShares = async (c: PoolClient, userId: string): Promise<void> => {
-  const roots = await c.query<{ shareId: string; vaultId: string; rootId: string }>(
-    `SELECT id AS "shareId", initiator_vault_id AS "vaultId", subtree_node_id AS "rootId"
-       FROM shares WHERE initiator_id = $1`,
-    [userId],
-  );
-  if (roots.rowCount === 0) return;
-
+  // The interior is this account's own nodes, and nothing but its parents names them.
   const interior = await c.query<{ id: string; vaultId: string; depth: number }>(
     `SELECT n.id, n.vault_id AS "vaultId", ${DEPTH} AS depth
        FROM nodes n
@@ -215,13 +208,17 @@ const dropOwnShares = async (c: PoolClient, userId: string): Promise<void> => {
   );
   await removeNodesByDepth(c, interior.rows);
 
-  for (const { shareId, vaultId, rootId } of roots.rows) {
-    await c.query(
-      `UPDATE nodes SET share_id = NULL, share_item_id = NULL
-        WHERE vault_id = $1 AND id = $2 AND share_id = $3`,
-      [vaultId, rootId, shareId],
-    );
-  }
+  // The root's name was under `KV` throughout (SH-01), so unmarking it is the initiator's own
+  // finalization of a now-empty folder — the schema asks nothing more of one.
+  await c.query(
+    `UPDATE nodes n SET share_id = NULL, share_item_id = NULL
+       FROM shares s
+      WHERE s.initiator_id = $1 AND n.share_id = s.id
+        AND n.vault_id = s.initiator_vault_id AND n.id = s.subtree_node_id`,
+    [userId],
+  );
+  // With no mark of theirs left, the initiator's departure may be recorded — and a membership
+  // that has finished is the only kind the cascade below is allowed to take.
   await c.query(
     `UPDATE share_members m SET left_at = now()
        FROM shares s

@@ -326,6 +326,9 @@ gone.
 - **the initiator leaves** (SH-17) — "the initiator leaves" and "the share is dissolved" are one operation;
 - **the last joined participant other than the initiator leaves** (SH-07).
 
+Ending withdraws any invitation nobody answered — the row goes, as a withdrawal by the initiator would take
+it. There is no copy behind an unanswered invitation to hand back, so there is no departure to start for it.
+
 **Both are departures.** Neither is a head count, and the difference matters at three ordinary moments: a
 share is down to one member while it is `preparing`, again after activation until somebody accepts, and
 again if that person declines. It survives all three — nobody left. A share nobody ever joined lives until

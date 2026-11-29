@@ -879,6 +879,10 @@ export const departMember = async (
         WHERE id = $1`,
       [shareId],
     );
+    // An invitation nobody answered is withdrawn, not departed: there is no copy to hand back,
+    // and `finalization_after_join` refuses a departure for somebody who never joined — so an
+    // ending that reached one failed whole, and a share with a pending invitation could not end.
+    await c.query(`DELETE FROM share_members m WHERE m.share_id = $1 AND ${INVITATION}`, [shareId]);
     await c.query(
       `UPDATE share_members m SET finalization_started_at = now()
         WHERE m.share_id = $1 AND ${NOT_FINALIZING}`,
