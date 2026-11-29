@@ -73,6 +73,12 @@ initiated, wait for each participant to finalize their copy (SH-29), reassign th
 other people's history to the **tombstone**, only then remove its vaults. The console models this as a
 **state**, `deleting`, with progress — not as a button that either works or times out.
 
+The shares the account initiated go **with** it, rows and all. A share and its folder name each other — the
+row names the root, the marked nodes name the row — and the initiator's own copy is never finalized, since no
+client of theirs is left to do it. So the last step removes each share's interior, unmarks its root (whose
+name was under `KV` throughout, SH-01), records the initiator's departure, and deletes the row; only then
+does the tree go. Everybody else has finished with the row by then, which is what the wait was for.
+
 The tombstone is a reserved account with no keys and no way in, and the history it inherits keeps saying
 "written by an account that is gone" rather than "written by nobody" — the version rows stay, only the name
 behind them changes. It is the reason deletion can finish at all: `versions.author_id` is `NOT NULL` and

@@ -147,10 +147,11 @@ const outstanding = async (c: PoolClient, userId: string): Promise<Awaited_[]> =
  * vaults, which is the whole reason the tombstone is a shared singleton rather than a
  * per-account marker.
  *
- * Then the nodes, in the order `removeNodesByDepth` demands — a vault cannot be emptied
- * top-down, and vaults themselves refuse to go while they hold anything (the `CASCADE` from
- * `users` reaches them, not through them). Once the tree is gone the single `DELETE FROM
- * users` carries the vaults, devices, claims and memberships with it.
+ * Then the shares this account started, which have to go before the folders they name and
+ * after what they mark — see `dropOwnShares`. Then the nodes, in the order `removeNodesByDepth`
+ * demands — a vault cannot be emptied top-down, and vaults themselves refuse to go while they
+ * hold anything (the `CASCADE` from `users` reaches them, not through them). Once the tree is
+ * gone the single `DELETE FROM users` carries the vaults, devices, claims and memberships with it.
  */
 const finish = async (c: PoolClient, userId: string): Promise<void> => {
   await c.query(
@@ -158,6 +159,8 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
       WHERE v.author_id = $1`,
     [userId, TOMBSTONE],
   );
+
+  await dropOwnShares(c, userId);
 
   const doomed = await c.query<{ id: string; vaultId: string; depth: number }>(
     `SELECT n.id, n.vault_id AS "vaultId", ${DEPTH} AS depth
@@ -168,4 +171,62 @@ const finish = async (c: PoolClient, userId: string): Promise<void> => {
   await removeNodesByDepth(c, doomed.rows);
 
   await c.query(`DELETE FROM users WHERE id = $1`, [userId]);
+};
+
+/**
+ * Remove the shares this account started, and the part of its tree that stands in their way.
+ *
+ * **A share and its folder hold each other.** The row names its root folder
+ * (`shares.subtree_node_id`, no cascade) and every node still carrying the mark names the row
+ * (`nodes.share_id`, RESTRICT). Ending a share keeps the row — offline participants learn of it
+ * from their delta — and other people's copies are cleared by their own finalization, which is
+ * what `outstanding` waited for. The initiator's own copy is never cleared: their client would
+ * do it, and this account has no client any more. So neither the folder nor the row could go
+ * first, and an account that had shared anything, even once, could not be deleted.
+ *
+ * The way through is the one point where the knot is loose:
+ *
+ * 1. the interior of each share goes — it is this account's own nodes, and nothing names them;
+ * 2. the root is unmarked. Its name is under `KV` for the life of the share (SH-01), so this is
+ *    the initiator's ordinary finalization of a folder with nothing left inside, and the schema
+ *    accepts it as one;
+ * 3. the initiator's own departure is recorded (`left_at`), which the schema allows exactly
+ *    because no mark of theirs is left — the same evidence a client's finalization leaves;
+ * 4. the row goes, with its memberships by cascade. Every share here is terminal by now —
+ *    `begin` ended them — and every membership has finished, so nothing refuses.
+ *
+ * The rows are not kept for anybody: everybody else has finished with them, and the folder they
+ * name is about to stop existing.
+ */
+const dropOwnShares = async (c: PoolClient, userId: string): Promise<void> => {
+  const roots = await c.query<{ shareId: string; vaultId: string; rootId: string }>(
+    `SELECT id AS "shareId", initiator_vault_id AS "vaultId", subtree_node_id AS "rootId"
+       FROM shares WHERE initiator_id = $1`,
+    [userId],
+  );
+  if (roots.rowCount === 0) return;
+
+  const interior = await c.query<{ id: string; vaultId: string; depth: number }>(
+    `SELECT n.id, n.vault_id AS "vaultId", ${DEPTH} AS depth
+       FROM nodes n
+       JOIN shares s ON s.initiator_vault_id = n.vault_id AND n.ancestry @> ARRAY[s.subtree_node_id]
+      WHERE s.initiator_id = $1`,
+    [userId],
+  );
+  await removeNodesByDepth(c, interior.rows);
+
+  for (const { shareId, vaultId, rootId } of roots.rows) {
+    await c.query(
+      `UPDATE nodes SET share_id = NULL, share_item_id = NULL
+        WHERE vault_id = $1 AND id = $2 AND share_id = $3`,
+      [vaultId, rootId, shareId],
+    );
+  }
+  await c.query(
+    `UPDATE share_members m SET left_at = now()
+       FROM shares s
+      WHERE s.id = m.share_id AND s.initiator_id = $1 AND m.user_id = $1 AND m.left_at IS NULL`,
+    [userId],
+  );
+  await c.query(`DELETE FROM shares WHERE initiator_id = $1`, [userId]);
 };
