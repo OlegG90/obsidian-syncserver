@@ -63,10 +63,12 @@ export const preparationGaps = async (
 ): Promise<PreparationGap[]> => {
   const gaps: PreparationGap[] = [];
   for (const n of await interiorOwed(db, vaultId, shareId, keyId, rootItemId)) {
-    // The trash is not converted and never was: a node can carry the mark without having
-    // been prepared — the deleted contents of a folder shared afterwards — and its name
-    // stays under `KV` because nobody will ever read it. Joining copies live nodes only.
-    if (!n.deleted && n.nameKeyId !== keyId) gaps.push({ nodeId: n.nodeId, missing: 'name' });
+    // The trash counts. It carries the mark like everything else under the root, and a node
+    // restored from it into an active share is propagated to every participant under the name
+    // it has — so a name left under `KV` is a folder somebody cannot read, appearing later.
+    // `shares_check_activation_material` asks the same of every marked node, and the two must
+    // agree: where they did not, this check passed and the trigger refused the UPDATE behind it.
+    if (n.nameKeyId !== keyId) gaps.push({ nodeId: n.nodeId, missing: 'name' });
     // The head and the history are owed different things, and either one missing is the
     // same answer to the caller: this node is not ready.
     if (n.needsMaterial || n.history.length > 0) gaps.push({ nodeId: n.nodeId, missing: 'content' });

@@ -12,15 +12,16 @@ import { describe, it } from 'node:test';
 
 import { newKeypair, openFrom } from '../src/crypto/hpke.js';
 import { concat as concatBytes, fromBase64, toBase64, utf8 } from '../src/crypto/bytes.js';
-import { decryptName, nameHmac, unwrapContentKey, wrapContentKey } from '../src/crypto/scope.js';
+import { decryptName, nameHmac, nameUnder, unwrapContentKey, wrapContentKey } from '../src/crypto/scope.js';
 import type { OpenedVault, Scope } from '@syncserver/shared';
-import type { FinalizeNode } from '../src/api/client.js';
+import type { FinalizeNode, PreparationEntry } from '../src/api/client.js';
 import { VaultScopes, type ShareKeyDeps } from '../src/share-keys.js';
 import { createAccount, unwrapIdentity } from '../src/crypto/account.js';
 import { newShareKey, unwrapShareKey, wrapShareKey } from '../src/crypto/share.js';
+import { basePath } from '../src/engine/rename.js';
 import {
   inviteTo,
-  preparePlan,
+  preparationPlan,
   shareEnvelopeAad,
   shareFolder,
   leaveShare,
@@ -40,41 +41,119 @@ const node = (path: string, address: string | null = null): SharedNode => ({
   address,
 });
 
-describe('what preparation must convert', () => {
-  const tree = [node('Team'), node('Team/notes'), node('Team/notes/a.md', 'addr-a'), node('Team/b.md', 'addr-b')];
+/** A trashed node as the server reports it: marked, named under `KV`, and on no listing of the client's. */
+interface Trashed {
+  nodeId: string;
+  name: string;
+  /** Its content, for a file; a folder has none. */
+  sha256: string | null;
+}
 
-  it('leaves the share root alone, which is the rule and not an omission', () => {
-    // SH-01/SH-25: the root sits among the initiator's private folders, where a participant
-    // could not read it and never needs to — they name their own copy's root when they join.
-    const plan = preparePlan('Team', tree);
-    assert.ok(!plan.some((i) => i.nodeId === 'node:Team'), 'the root is not in the plan');
-    assert.equal(plan.length, 3, 'everything below it is');
-  });
+/**
+ * What `GET /shares/:id/preparation` answers for a fresh share over `root`: every interior node
+ * of the tree, named under `KV`, plus the trash the tree does not hold.
+ */
+const preparationRows = (
+  vaultKey: Uint8Array,
+  tree: readonly SharedNode[],
+  opts: { history?: Record<string, string[]>; trash?: readonly Trashed[] } = {},
+): PreparationEntry[] => {
+  const row = (nodeId: string, name: string, sha256: string | null, deleted: boolean): PreparationEntry => {
+    const { name_enc, name_key_id } = nameUnder(vaultKey, VAULT_SCOPE, name);
+    return {
+      node_id: nodeId,
+      name_enc,
+      name_key_id,
+      type: sha256 ? 'file' : 'folder',
+      deleted,
+      sha256,
+      needs_share_material: sha256 !== null,
+      history_needing_material: opts.history?.[nodeId] ?? [],
+    };
+  };
+  return [
+    ...tree
+      .filter((n) => n.path.startsWith('Team/'))
+      .map((n) => row(n.nodeId, basePath(n.path), n.address, false)),
+    ...(opts.trash ?? []).map((t) => row(t.nodeId, t.name, t.sha256, true)),
+  ];
+};
+
+describe('what preparation must convert', () => {
+  const vaultKey = newShareKey();
+  const keyOf = (id: string | null) => {
+    assert.equal(id, VAULT_SCOPE, 'a fresh share has every name under the vault key');
+    return vaultKey;
+  };
+  const tree = [node('Team'), node('Team/notes'), node('Team/notes/a.md', 'addr-a'), node('Team/b.md', 'addr-b')];
+  const local = new Map(tree.map((n) => [n.nodeId, n]));
 
   it('carries the name and the path separately, because both are needed', () => {
     // The name is what gets encrypted; the path is what gets read, since the dedup tag is
-    // over the plaintext.
-    const item = preparePlan('Team', tree).find((i) => i.nodeId === 'node:Team/notes/a.md');
+    // over the plaintext. The server has the first in ciphertext and the second not at all.
+    const plan = preparationPlan(preparationRows(vaultKey, tree), keyOf, local);
+    const item = plan.find((i) => i.nodeId === 'node:Team/notes/a.md');
     assert.equal(item!.name, 'a.md');
     assert.equal(item!.path, 'Team/notes/a.md');
-  });
-
-  it('ignores anything outside the folder, however similar the path looks', () => {
-    // `Team2/x.md` starts with "Team" and is not in it. A prefix match without the
-    // separator would quietly share a sibling folder.
-    const plan = preparePlan('Team', [...tree, node('Team2/x.md', 'addr-x'), node('Teamwork.md', 'addr-y')]);
-    assert.ok(!plan.some((i) => i.path.startsWith('Team2')));
-    assert.ok(!plan.some((i) => i.path === 'Teamwork.md'));
+    assert.equal(plan.length, 3, 'what the server lists, and the root is not in it (SH-01)');
   });
 
   it('marks folders as having no content to re-key', () => {
-    const folder = preparePlan('Team', tree).find((i) => i.nodeId === 'node:Team/notes');
+    const folder = preparationPlan(preparationRows(vaultKey, tree), keyOf, local).find(
+      (i) => i.nodeId === 'node:Team/notes',
+    );
     assert.equal(folder!.address, null);
+  });
+
+  it('includes the trash, which no listing of this device holds', () => {
+    // The walk that found it: a subfolder deleted a minute before its parent was shared. Built
+    // from the tree, the plan left it out, activation named it, and the share could never
+    // leave `preparing`. Its content still needs an envelope; it is marked deleted so nothing
+    // tries to read its plaintext for a tag.
+    const rows = preparationRows(vaultKey, tree, {
+      trash: [
+        { nodeId: 'gone-folder', name: 'old', sha256: null },
+        { nodeId: 'gone-file', name: 'draft.md', sha256: 'addr-gone' },
+      ],
+    });
+    const plan = preparationPlan(rows, keyOf, local);
+
+    const folder = plan.find((i) => i.nodeId === 'gone-folder');
+    assert.equal(folder!.name, 'old', 'its name is read from the server, the only place it is');
+    const file = plan.find((i) => i.nodeId === 'gone-file');
+    assert.equal(file!.address, 'addr-gone', 'its bytes still need an envelope');
+    assert.equal(file!.deleted, true, 'and no tag, because there is no plaintext on disk');
+  });
+
+  it('refuses a file whose copy here is not the one on the server', () => {
+    // The tag is computed over what is on disk and the server cannot check it. Tagging other
+    // bytes would leave the share's dedup index naming the wrong content.
+    const stale = new Map(local).set('node:Team/b.md', node('Team/b.md', 'addr-older'));
+    assert.throws(() => preparationPlan(preparationRows(vaultKey, tree), keyOf, stale), /Let a sync finish/);
+  });
+
+  it('skips the content of a file whose share material is already there', () => {
+    // The server's answer, not a guess from the name's scope.
+    const rows = preparationRows(vaultKey, tree).map((r) =>
+      r.node_id === 'node:Team/b.md' ? { ...r, needs_share_material: false } : r,
+    );
+    const item = preparationPlan(rows, keyOf, local).find((i) => i.nodeId === 'node:Team/b.md');
+    assert.equal(item!.address, null);
   });
 });
 
 /** A client that records what it was asked and answers with what the test dictates. */
-const harness = (vaultKey: Uint8Array, contentKey: Uint8Array, history: Record<string, string[]> = {}) => {
+const harness = (
+  vaultKey: Uint8Array,
+  contentKey: Uint8Array,
+  opts: {
+    /** The versions behind each head, which only the server can name. */
+    history?: Record<string, string[]>;
+    trash?: readonly Trashed[];
+    /** A share of this account over a folder that stopped in `preparing`. */
+    stopped?: { shareId: string; rootNodeId: string; shareKey: Uint8Array };
+  } = {},
+) => {
   const prepared: { shareId: string; items: unknown[] }[] = [];
   const created: Record<string, string>[] = [];
   let activated = 0;
@@ -88,15 +167,12 @@ const harness = (vaultKey: Uint8Array, contentKey: Uint8Array, history: Record<s
       prepareShare: async (shareId: string, items: unknown[]) => {
         prepared.push({ shareId, items });
       },
-      // What the client cannot see for itself: the versions behind each head.
+      // What the client cannot see for itself: the trash, and the versions behind each head.
       preparationOwed: async () =>
-        Object.entries(history).map(([node_id, blobs]) => ({
-          node_id,
-          sha256: null,
-          deleted: false,
-          needs_share_material: true,
-          history_needing_material: blobs,
-        })),
+        preparationRows(vaultKey, [node('Team'), node('Team/a.md', 'addr-a')], {
+          history: opts.history ?? {},
+          trash: opts.trash ?? [],
+        }),
       activateShare: async () => {
         activated++;
         return { state: 'active' };
@@ -109,7 +185,20 @@ const harness = (vaultKey: Uint8Array, contentKey: Uint8Array, history: Record<s
         ),
       recipientPubkey: async () => ({ user_id: 'u1', pubkey: '' }),
       invite: async () => undefined,
+      // Nothing half-built unless a test says so: a stopped share and the key it was built under.
+      shares: async () => ({
+        joined: opts.stopped
+          ? [{ share_id: opts.stopped.shareId, vault_id: 'vault-1', is_initiator: true, state: 'preparing', root_node_id: opts.stopped.rootNodeId }]
+          : [],
+        invitations: [],
+      }),
     } as unknown as SharingDeps['client'],
+    scopes: {
+      shareKey: (shareId: string) => {
+        if (shareId !== opts.stopped?.shareId) throw new Error('this device holds no key for that share');
+        return { keyId: SHARE_SCOPE, key: opts.stopped.shareKey };
+      },
+    },
     read: async () => utf8('the plaintext'),
     vaultId: 'vault-1',
     vaultKey,
@@ -174,7 +263,7 @@ describe('opening a share', () => {
     // revisions behind it exist only on the server, and activation refuses until each has an
     // envelope under KS. The tag stays with the head alone — a superseded version's
     // plaintext is not on disk to compute one over.
-    const h = harness(vaultKey, contentKey, { 'node:Team/a.md': ['addr-old-1', 'addr-old-2'] });
+    const h = harness(vaultKey, contentKey, { history: { 'node:Team/a.md': ['addr-old-1', 'addr-old-2'] } });
     const { shareKey } = await shareFolder(h.deps, 'Team', tree);
 
     const items = h.prepared[0]!.items as {
@@ -192,6 +281,64 @@ describe('opening a share', () => {
       'and a superseded revision opens under KS afterwards',
     );
     assert.deepEqual(items[0]!.dedup_tags.map((t) => t.sha256), ['addr-a'], 'the tag belongs to the head alone');
+  });
+
+  it('prepares the trash too: a name under KS and an envelope, but no tag', async () => {
+    const h = harness(vaultKey, contentKey, {
+      trash: [
+        { nodeId: 'gone-folder', name: 'old', sha256: null },
+        { nodeId: 'gone-file', name: 'draft.md', sha256: 'addr-gone' },
+      ],
+    });
+    let read = 0;
+    h.deps.read = async (path) => {
+      read++;
+      assert.equal(path, 'Team/a.md', 'only the live file is read from disk');
+      return utf8('the plaintext');
+    };
+    const { shareKey } = await shareFolder(h.deps, 'Team', tree);
+
+    const items = h.prepared.flatMap((p) => p.items) as {
+      node_id: string;
+      name_enc: string;
+      name_key_id: string;
+      blob_envelopes?: { sha256: string; wrapped_key: string }[];
+      dedup_tags?: unknown[];
+    }[];
+    const folder = items.find((i) => i.node_id === 'gone-folder');
+    assert.equal(decryptName(shareKey, folder!.name_enc), 'old', 'a participant could read it after a restore');
+    const file = items.find((i) => i.node_id === 'gone-file');
+    assert.equal(file!.name_key_id, SHARE_SCOPE);
+    assert.deepEqual(unwrapContentKey(shareKey, file!.blob_envelopes![0]!.wrapped_key), contentKey);
+    assert.equal(file!.dedup_tags, undefined, 'no tag: its plaintext is not on disk');
+    assert.equal(read, 1);
+  });
+
+  it('finishes a share of the same folder that stopped in preparing, under the key it began with', async () => {
+    // The incident: a share left in `preparing` marks the folder, so a second share over it is
+    // refused — and once a batch has landed it cannot be cancelled either. Sharing the folder
+    // again is the button a person has, so it resumes rather than starting over.
+    const before = newShareKey();
+    const h = harness(vaultKey, contentKey, {
+      stopped: { shareId: 'share-stopped', rootNodeId: 'node:Team', shareKey: before },
+    });
+    const out = await shareFolder(h.deps, 'Team', tree);
+
+    assert.equal(h.created.length, 0, 'no second share is opened over the folder');
+    assert.equal(out.shareId, 'share-stopped');
+    assert.deepEqual(out.shareKey, before, 'the key the first attempt wrapped, so nothing it prepared is lost');
+    const items = h.prepared[0]!.items as { name_enc: string }[];
+    assert.equal(decryptName(before, items[0]!.name_enc), 'a.md');
+    assert.equal(h.activated(), 1);
+  });
+
+  it('opens a new share when the unfinished one is over a different folder', async () => {
+    const h = harness(vaultKey, contentKey, {
+      stopped: { shareId: 'share-elsewhere', rootNodeId: 'node:Other', shareKey: newShareKey() },
+    });
+    const out = await shareFolder(h.deps, 'Team', tree);
+    assert.equal(h.created.length, 1);
+    assert.equal(out.shareId, 'share-1');
   });
 
   it('activates only after everything is prepared', async () => {

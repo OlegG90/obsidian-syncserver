@@ -134,10 +134,9 @@ export const createShare = async (
     // carries a different mark or none — "the subtree is incompletely shared" — and makes no
     // exception for a deleted one. I tried excluding the trash and the schema said no.
     //
-    // The consequence has to be lived with rather than hidden: a trashed node joins the
-    // share **unprepared**, because preparation only re-keys what is live, so its name stays
-    // under `KV`. Leaving is where that matters, and it knows — a node that was never
-    // converted into the share needs its mark cleared and nothing else.
+    // So a trashed node is part of the interior, and preparation re-keys it like any other:
+    // its name, and an envelope for its bytes. Not a tag — that is over the plaintext, which
+    // is not on disk for a deleted node.
     await c.query(
       `UPDATE nodes SET share_id = $1, share_item_id = gen_random_uuid()
         WHERE vault_id = $2 AND ancestry @> ARRAY[$3]::uuid[]`,
@@ -366,8 +365,13 @@ export const activateShare = async (
   const gaps = await preparationGaps(db, share.vaultId, shareId, share.keyId, share.rootItemId);
   if (gaps.length > 0) return { kind: 'share_not_prepared', gaps };
 
-  await db.query(`UPDATE shares SET state = 'active' WHERE id = $1`, [shareId]);
-  return { state: 'active' };
+  // The schema checks the same set again, and when the two disagree — or a write lands
+  // between them — its sentence is the answer. Unguarded, that reached the person as a bare
+  // `500 unknown` while the database log named the very node at fault.
+  return txGuarded(db, async (c) => {
+    await c.query(`UPDATE shares SET state = 'active' WHERE id = $1`, [shareId]);
+    return { state: 'active' };
+  });
 };
 
 /**
@@ -532,21 +536,23 @@ export const prepareShare = async (
       // Interior only, and checked by the UPDATE rather than before it: `ancestry`
       // already says whether the node is under the share root, and asking separately
       // would be a second statement racing the first. The root is excluded on purpose —
-      // its label stays under `KV` for the life of the share (SH-01, SH-25).
+      // its label stays under `KV` for the life of the share (SH-01, SH-25). The trash is
+      // included on purpose too: activation asks for its names, so refusing to write them
+      // here left a share with anything deleted inside unable to activate at all.
       const res = await c.query(
         `UPDATE nodes
             SET name_enc = decode($1,'base64'), name_hmac = decode($2,'hex'), name_key_id = $3
-          WHERE vault_id = $4 AND id = $5 AND deleted_at IS NULL
+          WHERE vault_id = $4 AND id = $5
             AND ancestry @> ARRAY[$6]::uuid[]`,
         [item.nameEnc, item.nameHmac, item.nameKeyId, share.vaultId, item.nodeId, share.nodeId],
       );
 
       if (res.rowCount === 0) {
-        // Nothing matched: the node is deleted, in another vault, or outside this share.
+        // Nothing matched: the node is in another vault, or outside this share.
         // Refusing the batch rather than skipping the item is the point — a silently
         // ignored item is one `activate` will later report as missing, sending the client
         // back to prepare something it believes it already prepared.
-        return { kind: 'invalid_write', detail: `node ${item.nodeId} is not a live interior node of this share` } as Refusal;
+        return { kind: 'invalid_write', detail: `node ${item.nodeId} is not an interior node of this share` } as Refusal;
       }
 
       await writeMaterial(c, { envelopes: item.envelopes ?? [], dedupTags: item.dedupTags ?? [] });

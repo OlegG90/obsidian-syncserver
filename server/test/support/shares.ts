@@ -131,6 +131,20 @@ export const createNode = async (type: 'folder', name: string, parent = w.rootId
   return (r.json() as { node_id: string }).node_id;
 };
 
+/** Move one of this world's nodes to the trash, through the route, at the revision it has now. */
+export const trashNode = async (nodeId: string): Promise<void> => {
+  const at = await w.db.one<{ rev: string }>(`SELECT rev::text AS rev FROM nodes WHERE vault_id = $1 AND id = $2`, [
+    w.vaultId,
+    nodeId,
+  ]);
+  const r = await w.app.inject({
+    method: 'DELETE',
+    url: `/vaults/${w.vaultId}/nodes/${nodeId}`,
+    headers: { ...auth(), 'if-match': at!.rev },
+  });
+  assert.equal(r.statusCode, 200, r.body);
+};
+
 /** Upload bytes and return their address — a node may only reference a blob that exists. */
 export const putBlob = async (body: Buffer, keyId: string): Promise<string> => {
   const hex = sha(body);

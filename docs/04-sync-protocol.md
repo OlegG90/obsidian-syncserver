@@ -281,10 +281,11 @@ POST   /shares/{id}/prepare
 GET    /shares/{id}/preparation
                           → [{node_id, name_enc, name_key_id, type, deleted, sha256,
                               needs_share_material, history_needing_material}]
-                                                initiator only, while preparing: what still owes KS
-                                                material. A node is not one blob, and the versions
+                                                initiator only, while preparing: every interior node,
+                                                trash included, and what it still owes under KS. A
+                                                node is not one blob, and the trash and the versions
                                                 behind each head exist only here — the client's tree
-                                                holds the head alone
+                                                holds the live head alone
 POST   /shares/{id}/activate                   initiator only; verifies preparation completeness
 POST   /shares/{id}/cancel                     initiator only, while preparing; no participant copy
                                                 exists yet, so the share goes straight to cancelled

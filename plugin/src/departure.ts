@@ -15,7 +15,7 @@
 import type { ReplicaEntry } from './api/client.js';
 import { decryptName } from './crypto/scope.js';
 import type { VaultScopes } from './share-keys.js';
-import type { PlannedItem } from './sharing.js';
+import { planned, type PlannedItem } from './sharing.js';
 
 /** One row of the replica, as the server reports it — everything a departure reads of it. */
 export type ReplicaRow = Omit<ReplicaEntry, 'type'>;
@@ -39,10 +39,10 @@ export const replicaForLeave = (
   pathOfNode: ReadonlyMap<string, string>,
 ): PlannedItem[] =>
   rows.map((n) => {
-    // A node can carry the mark without ever having been converted — the trash of a folder
-    // shared later, for one. Its name is under `KV` already, and there is no `KS` envelope
-    // for its content to move back, so the only thing it needs is the mark gone. Asking for
-    // a conversion it never had is how leaving got stuck.
+    // A node can carry the mark without ever having been converted — anything of a share
+    // that stopped in `preparing` before preparation reached it. Its name is under `KV`
+    // already, and there is no `KS` envelope for its content to move back, so the only thing
+    // it needs is the mark gone. Asking for a conversion it never had is how leaving got stuck.
     //
     // One question, asked of the scopes rather than of a two-way test: `KV` and this share's
     // `KS` are both in there, so which key a name wants is a lookup rather than an
@@ -50,17 +50,9 @@ export const replicaForLeave = (
     // than a comment: if the readability check above ever stopped covering a case, this
     // refuses instead of naming a file something it is not.
     const name = decryptName(scopes.keyFor(n.name_key_id), n.name_enc!);
-    return {
-      nodeId: n.node_id,
-      // A trashed node has no path and needs none: nothing reads it.
-      path: pathOfNode.get(n.node_id) ?? name,
-      name,
-      // The server says which bytes still need converting; guessing from the name's scope
-      // was wrong in both directions. It names the head and the history separately because
-      // they are owed different things — an envelope each, but a dedup tag only where there
-      // is a plaintext to compute it over.
-      address: n.needs_vault_material ? n.sha256 : null,
-      history: n.history_needing_material,
-      deleted: n.deleted,
-    };
+    // The server says which bytes still need converting; guessing from the name's scope was
+    // wrong in both directions. It names the head and the history separately because they are
+    // owed different things — an envelope each, but a dedup tag only where there is a
+    // plaintext to compute it over.
+    return planned(n, name, n.needs_vault_material ? n.sha256 : null, pathOfNode.get(n.node_id));
   });
