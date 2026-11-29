@@ -7,7 +7,7 @@
  * envelope and wrapping it again — the server holds none of those keys and could not do any
  * of it if it wanted to.
  *
- * The work splits the same way `rename.ts` does, for the same reason: `preparePlan` decides
+ * The work splits the same way `rename.ts` does, for the same reason: `preparationPlan` decides
  * what has to change and touches nothing, and the orchestrator below performs it. The hard
  * part is the plan, and a plan is cheap to assert.
  *
@@ -18,11 +18,10 @@
  * there and their names have to be readable by everyone else.
  */
 import type { Material } from '@syncserver/shared';
-import type { FinalizeNode, PrepareItem, ShareMember, SyncClient } from './api/client.js';
+import type { FinalizeNode, PrepareItem, PreparationEntry, ShareMember, SyncClient } from './api/client.js';
 import { newShareKey, wrapShareKey } from './crypto/share.js';
-import { dedupTag, nameUnder, unwrapContentKey, wrapContentKey } from './crypto/scope.js';
+import { decryptName, dedupTag, nameUnder, unwrapContentKey, wrapContentKey } from './crypto/scope.js';
 import { sealTo } from './crypto/hpke.js';
-import { basePath } from './engine/rename.js';
 import { concat, fromBase64, toBase64, utf8 } from './crypto/bytes.js';
 import { WRAP_VERSION } from './crypto/sealed.js';
 
@@ -46,7 +45,7 @@ export interface PlannedItem {
   /**
    * This node is in the trash, so its plaintext is not on disk.
    *
-   * Only leaving ever sets it. The content key still has to move — a restore later must be
+   * Preparing and leaving both meet it. The content key still has to move — a restore later must be
    * able to open the file — but the **dedup tag** cannot be computed, because it is over the
    * plaintext, and it is not needed either: deduplication answers "have I uploaded this
    * before", and a deleted node is not going to be uploaded.
@@ -64,20 +63,50 @@ export interface PlannedItem {
 }
 
 /**
- * Which nodes preparation must convert, and what each needs.
+ * Which nodes preparation must convert, and what each needs — from the server's listing.
  *
- * The root is excluded, and that is the whole subtlety: it is not an oversight to be fixed
- * later but the rule SH-01 states. Including it would re-key a label that lives among the
- * initiator's private folders, where no participant can read it and none needs to.
+ * **The set is the server's, not the tree's.** The trash carries the share mark and is owed a
+ * name under `KS` like everything else in the interior, and no listing this client keeps shows
+ * it. Built from the tree, a folder with a deleted subfolder inside could never activate: the
+ * client prepared all it knew of, and the server kept naming one more node. Where each node
+ * LIVES is still the tree's — the server has no paths — because the dedup tag is over a
+ * file's plaintext and has to be read from disk.
  *
- * @param root the shared folder's own path. Everything strictly under it is interior.
+ * The root is absent because the server leaves it out, which is the rule SH-01 states rather
+ * than an omission: its label lives among the initiator's private folders.
+ *
+ * @param keyOf which key opens a name under a given scope. Normally `KV`; a node written under
+ *   `KS` while the share was preparing is already there, and is re-encrypted to the same.
+ * @param local node id → what this device knows of it. A trashed node has no entry and needs
+ *   none: nothing reads its plaintext.
  */
-export const preparePlan = (root: string, nodes: readonly SharedNode[]): PlannedItem[] => {
-  const prefix = root === '' ? '' : `${root}/`;
-  return nodes
-    .filter((n) => n.path !== root && n.path.startsWith(prefix))
-    .map((n) => ({ nodeId: n.nodeId, path: n.path, name: basePath(n.path), address: n.address }));
-};
+export const preparationPlan = (
+  rows: readonly PreparationEntry[],
+  keyOf: (scopeId: string | null) => Uint8Array,
+  local: ReadonlyMap<string, SharedNode>,
+): PlannedItem[] =>
+  rows.map((n) => {
+    const name = decryptName(keyOf(n.name_key_id), n.name_enc!);
+    const here = local.get(n.node_id);
+    const address = n.needs_share_material ? n.sha256 : null;
+    // A live file is tagged over what is on disk, so disk has to hold what the server holds.
+    // A tag over other bytes would not be refused — the server cannot check an HMAC — it would
+    // sit in the share's dedup index naming the wrong content for as long as the share exists.
+    if (address && !n.deleted && here?.address !== address) {
+      throw new Error(
+        `"${name}" in that folder is not the same here as on the server yet. Let a sync finish, ` +
+          `then share the folder again.`,
+      );
+    }
+    return {
+      nodeId: n.node_id,
+      path: here?.path ?? name,
+      name,
+      address,
+      history: n.history_needing_material,
+      deleted: n.deleted,
+    };
+  });
 
 /** What `shareFolder` needs that it cannot know: the vault, its keys, and a way to talk. */
 export interface SharingDeps {
@@ -138,13 +167,19 @@ export const shareFolder = async (
     wrapped_key_initiator: wrapShareKey(deps.vaultKey, shareKey),
   });
 
-  // Asked only now, because the subtree is marked by creating the share and not before.
-  // The tree this client keeps holds the head of each file; the versions behind it are the
-  // server's to name, and activation wants an envelope for every one of them.
-  const owed = new Map(
-    (await deps.client.preparationOwed(shareId)).map((n) => [n.node_id, n.history_needing_material]),
+  // Asked only now, because the subtree is marked by creating the share and not before. The
+  // tree this client keeps holds the live head of each file; the trash and the versions behind
+  // each head are the server's to name, and activation wants all of them.
+  const keyOf = (nameScope: string | null): Uint8Array => {
+    if (nameScope === deps.vaultScopeId) return deps.vaultKey;
+    if (nameScope === scopeId) return shareKey;
+    throw new Error(`a name in that folder is under a key this device does not hold (${nameScope ?? 'no scope'})`);
+  };
+  const plan = preparationPlan(
+    await deps.client.preparationOwed(shareId),
+    keyOf,
+    new Map(nodes.map((n) => [n.nodeId, n])),
   );
-  const plan = preparePlan(root, nodes).map((item) => ({ ...item, history: owed.get(item.nodeId) ?? [] }));
   for (let i = 0; i < plan.length; i += BATCH) {
     const batch = plan.slice(i, i + BATCH);
     const converted = await Promise.all(

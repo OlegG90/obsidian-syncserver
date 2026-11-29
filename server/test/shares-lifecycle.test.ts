@@ -212,15 +212,14 @@ describe('activation, the one completeness check the schema cannot make', () => 
     assert.deepEqual(r.json().gaps, [{ nodeId: inside, missing: 'name' }]);
   });
 
-  it('asks for a name only from nodes somebody will read — never from the trash', async () => {
-    // A node can carry the share mark without ever having been prepared: the deleted
-    // contents of a folder shared afterwards. Joining copies live nodes only, so nobody
-    // will ever read that name, and demanding it be re-keyed would ask the client for work
-    // on a node its own listings do not show — the shape of failure that stopped a
-    // departure once already.
+  it('asks for the trash as well: its name and its bytes, but no tag', async () => {
+    // A trashed node carries the share mark like the rest of the interior, and restoring it
+    // into an active share propagates it to every participant under the name it has. So its
+    // name is owed under KS exactly like a live one's — `shares_check_activation_material`
+    // says so too. This test used to assert the opposite, and that disagreement is what
+    // turned an activation into a bare 500: the service passed the check, the trigger refused.
     //
-    // Its BYTES are a different question and still owed: history arrives with the folder,
-    // and a superseded blob is reachable whether or not its node is in the trash.
+    // Its bytes are owed an envelope; the tag is not, because the plaintext is not on disk.
     const folder = await createNode('folder', `trash-${randomUUID()}`);
     const doomed = await createFile(folder, `gone-${randomUUID()}`, `trashed-${randomUUID()}`, w.vaultKeyId);
     const at = await w.db.one<{ rev: string }>(
@@ -241,12 +240,89 @@ describe('activation, the one completeness check the schema cannot make', () => 
     const gaps = r.json().gaps as { nodeId: string; missing: string }[];
     assert.ok(
       gaps.some((g) => g.nodeId === doomed.nodeId && g.missing === 'content'),
-      'the bytes behind a trashed node are still owed an envelope',
+      'the bytes behind a trashed node are owed an envelope',
     );
     assert.ok(
-      !gaps.some((g) => g.nodeId === doomed.nodeId && g.missing === 'name'),
-      'but its name is not, because nobody it is being shared with will ever see it',
+      gaps.some((g) => g.nodeId === doomed.nodeId && g.missing === 'name'),
+      'and its name, because a restore would hand it to everybody in the share',
     );
+  });
+
+  it('activates a folder with something in the trash, once the trash is prepared too', async () => {
+    // The walk that found this: a subfolder deleted a minute before its parent was shared.
+    // Preparation refused to touch a deleted node, activation demanded its name, and the
+    // share could never leave `preparing` — whatever the client did.
+    const folder = await createNode('folder', `trash-prepared-${randomUUID()}`);
+    const live = await createFile(folder, `kept-${randomUUID()}`, `kept-${randomUUID()}`, w.vaultKeyId);
+    const goneFolder = await createNode('folder', `gone-dir-${randomUUID()}`, folder);
+    const goneFile = await createFile(folder, `gone-${randomUUID()}`, `gone-${randomUUID()}`, w.vaultKeyId);
+    for (const id of [goneFolder, goneFile.nodeId]) {
+      const at = await w.db.one<{ rev: string }>(`SELECT rev::text AS rev FROM nodes WHERE vault_id = $1 AND id = $2`, [
+        w.vaultId,
+        id,
+      ]);
+      const removed = await w.app.inject({
+        method: 'DELETE',
+        url: `/vaults/${w.vaultId}/nodes/${id}`,
+        headers: { ...auth(), 'if-match': at!.rev },
+      });
+      assert.equal(removed.statusCode, 200, removed.body);
+    }
+
+    const shareId = (await openShare(folder)).json().share_id;
+    const ks = await shareKeyOf(shareId);
+    const named = (id: string) => ({
+      node_id: id,
+      name_enc: b64(`ks-${id}`),
+      name_hmac: sha(Buffer.from(`ks-${id}`)),
+      name_key_id: ks,
+    });
+
+    const prepared = await prepare(shareId, [
+      { ...named(live.nodeId), ...materialFor(live.sha256, ks) },
+      named(goneFolder),
+      // An envelope and no tag: nothing on disk to compute one over.
+      { ...named(goneFile.nodeId), blob_envelopes: materialFor(goneFile.sha256, ks).blob_envelopes },
+    ]);
+    assert.equal(prepared.statusCode, 204, `the trash is preparable: ${prepared.body}`);
+
+    const ok = await w.app.inject({ method: 'POST', url: `/shares/${shareId}/activate`, headers: auth() });
+    assert.equal(ok.statusCode, 200, ok.body);
+  });
+
+  it('answers in a sentence when the schema refuses activation, never with a 500', async () => {
+    // The service checks preparation and the schema checks it again; when the two disagree
+    // the schema's sentence is the answer. Simulated by preparing everything and then
+    // putting one interior name back under the vault key behind the service's back.
+    const folder = await createNode('folder', `schema-says-no-${randomUUID()}`);
+    const inside = await createNode('folder', `interior-${randomUUID()}`, folder);
+    const shareId = (await openShare(folder)).json().share_id;
+    const ks = await shareKeyOf(shareId);
+    const item = { node_id: inside, name_enc: b64('ks'), name_hmac: sha(Buffer.from('ks')), name_key_id: ks };
+    assert.equal((await prepare(shareId, [item])).statusCode, 204);
+
+    // A trigger the service does not know about stands in for any future disagreement. A real
+    // function rather than `pg_temp`: the pool may answer the activation on another connection.
+    const fn = `test_refuse_${randomUUID().replaceAll('-', '')}`;
+    await w.db.query(`
+      CREATE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.id = '${shareId}' THEN
+          RAISE EXCEPTION 'share % cannot activate: a rule the service missed', NEW.id
+                USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END $$`);
+    await w.db.query(`CREATE TRIGGER ${fn} BEFORE UPDATE OF state ON shares FOR EACH ROW EXECUTE FUNCTION ${fn}()`);
+    try {
+      const r = await w.app.inject({ method: 'POST', url: `/shares/${shareId}/activate`, headers: auth() });
+      assert.equal(r.statusCode, 400, r.body);
+      assert.equal(r.json().error, 'invalid_write');
+      assert.match(r.json().detail, /a rule the service missed/, "the schema's own sentence reaches the caller");
+    } finally {
+      await w.db.query(`DROP TRIGGER ${fn} ON shares`);
+      await w.db.query(`DROP FUNCTION ${fn}()`);
+    }
   });
 
   it('counts an envelope without its dedup tag as unprepared', async () => {
@@ -592,7 +668,7 @@ describe('preparing a subtree for its share key', () => {
       { node_id: elsewhere, name_enc: b64('x'), name_hmac: sha(Buffer.from('x')), name_key_id: ks },
     ]);
     assert.equal(r.statusCode, 400, r.body);
-    assert.match(r.json().detail, /not a live interior node/);
+    assert.match(r.json().detail, /not an interior node/);
   });
 
   it('will not prepare the share root, whose label stays under the vault key', async () => {
@@ -1481,9 +1557,9 @@ describe('what a share is over, and how long it stays visible', () => {
   it('marks the trash as well, because the schema refuses a subtree marked in part', async () => {
     // I tried the opposite first and the schema said no: a node inside a shared folder whose
     // child carries a different mark or none is "incompletely shared", with no exception for
-    // a deleted child. So a trashed node joins the share UNPREPARED — preparation only
-    // re-keys what is live, so its name stays under KV — and leaving has to cope with that
-    // rather than the share pretending it is not there.
+    // a deleted child. So a trashed node is part of the share, starting under KV like the rest
+    // of the interior until preparation re-keys it — and every listing a conversion works
+    // from has to include it rather than the share pretending it is not there.
     const folder = await createNode('folder', `trash-marked-too-${randomUUID()}`);
     const doomed = await createNode('folder', `gone-${randomUUID()}`, folder);
     const rev = await w.db.one<{ rev: string }>(`SELECT rev::text AS rev FROM nodes WHERE vault_id = $1 AND id = $2`, [
@@ -1507,10 +1583,10 @@ describe('what a share is over, and how long it stays visible', () => {
       [w.vaultId, doomed],
     );
     assert.equal(marked!.share, shareId, 'the trashed node carries the share');
-    assert.notEqual(marked!.keyId, ks, 'and is NOT under the share key: nothing prepared it');
+    assert.notEqual(marked!.keyId, ks, 'and is NOT under the share key yet: nothing has prepared it');
 
-    // Which the replica listing has to report, so a departure can tell the two apart:
-    // convert what was converted, and only clear the mark on what was not.
+    // Which the replica listing has to report, with the scope it is under, so a conversion
+    // in either direction finds it and knows which key opens its name.
     const r = await w.app.inject({ method: 'GET', url: `/shares/${shareId}/replica`, headers: auth() });
     const entry = (r.json() as { node_id: string; name_key_id: string }[]).find((n) => n.node_id === doomed);
     assert.ok(entry, 'it is in the set the pass must cover');

@@ -1233,6 +1233,7 @@ describe('a shared folder whose key this device cannot open, live', () => {
   const passphrase = 'a passphrase the server never sees';
   const folder = 'Team';
   const inside = `${folder}/plan.md`;
+  const gone = `${folder}/drafts/gone.md`;
   const outside = 'ordinary.md';
 
   let vault: FakeVault;
@@ -1281,13 +1282,22 @@ describe('a shared folder whose key this device cannot open, live', () => {
     vault = new FakeVault();
     vault.seed(outside, 'a note that is nobody else’s business');
     vault.seed(inside, 'the plan');
+    vault.seed(gone, 'a draft deleted before the folder is shared');
     store = new MemoryStateStore();
   });
 
   it('shares a folder, and the server names its interior under the share key', async () => {
     const first = await (await engineHere()).sync();
     assert.deepEqual(first.errors, [], JSON.stringify(first.errors));
-    assert.equal(first.pushed.length, 2, 'both files went up before anything was shared');
+    assert.equal(first.pushed.length, 3, 'every file went up before anything was shared');
+
+    // A file and its folder deleted before sharing: they stay on the server in the trash,
+    // carry the share mark, and appear in no listing this device keeps. Activation refused
+    // exactly this folder once — with a 500 — because nothing prepared the trash.
+    await vault.delete(gone);
+    vault.rmdir(`${folder}/drafts`);
+    const trashed = await (await engineHere()).sync();
+    assert.deepEqual(trashed.errors, [], JSON.stringify(trashed.errors));
 
     const tree = await (await engineHere()).readTree();
     const nodes = [...tree.values()].map((n) => ({
@@ -1314,6 +1324,15 @@ describe('a shared folder whose key this device cannot open, live', () => {
     const after = await (await engineHere()).readTree();
     assert.equal(after.get(folder)?.nameKeyId, vaultScopeIdOf(opened.scopes), 'the root stays under KV');
     assert.equal(after.get(inside)?.nameKeyId, out.scopeId, 'its interior is under KS');
+
+    // And the trash with it, which the tree above cannot show.
+    const replica = await client.shareReplica(shareId);
+    const deleted = replica.filter((n) => n.deleted);
+    assert.ok(deleted.length >= 2, `the deleted draft and its folder carry the share: ${JSON.stringify(replica)}`);
+    assert.ok(
+      deleted.every((n) => n.name_key_id === out.scopeId),
+      'and are named under KS, so a restore hands everybody a name they can read',
+    );
 
     const scopes = await client.openVault(shareVaultId);
     goodEnvelope = scopes.scopes.find((s) => s.share_id === shareId)!.wrapped_key!;

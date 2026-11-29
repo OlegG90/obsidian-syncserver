@@ -39,10 +39,11 @@ export const replicaForLeave = (
   pathOfNode: ReadonlyMap<string, string>,
 ): PlannedItem[] =>
   rows.map((n) => {
-    // A node can carry the mark without ever having been converted — the trash of a folder
-    // shared later, for one. Its name is under `KV` already, and there is no `KS` envelope
-    // for its content to move back, so the only thing it needs is the mark gone. Asking for
-    // a conversion it never had is how leaving got stuck.
+    // A node can carry the mark without ever having been converted — the trash of a share
+    // that never got past `preparing`, before preparation learned to include it. Its name is
+    // under `KV` already, and there is no `KS` envelope for its content to move back, so the
+    // only thing it needs is the mark gone. Asking for a conversion it never had is how
+    // leaving got stuck.
     //
     // One question, asked of the scopes rather than of a two-way test: `KV` and this share's
     // `KS` are both in there, so which key a name wants is a lookup rather than an

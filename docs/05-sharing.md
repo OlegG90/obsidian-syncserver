@@ -294,6 +294,12 @@ strict descendants of its root from `KV` to the new `KS` (SH-28). The initiator'
 `KV`, so every interior shared name must use `KS`. Content bytes and their `KC` keys are not re-encrypted:
 preparation adds `KS` envelopes and tags, then converts only name metadata.
 
+**The trash below the root is interior too.** It carries the share mark, and a restore propagates a node to
+every participant under the name it has, so a trashed node is prepared like a live one: its name under `KS`
+and a `KS` envelope for its content and retained history — but no tag, which is over plaintext a deleted node
+does not have on disk. The client cannot list the trash, so it prepares from `GET /shares/{id}/preparation`,
+not from its own tree.
+
 The share begins in `preparing`. The initiator may continue writing; new or renamed **interior** shared nodes
 must use `KS` immediately and carry their required envelope/tag material. The server refuses invite and join
 until an explicit activation check verifies that all current interior nodes and reachable versions are prepared.

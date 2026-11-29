@@ -223,6 +223,23 @@ export interface ReplicaEntry {
 }
 
 /**
+ * One interior node of a share being prepared (`GET /shares/:id/preparation`) — the trash
+ * included, which no listing of the client's own holds.
+ */
+export interface PreparationEntry {
+  node_id: string;
+  name_enc: string | null;
+  name_key_id: string | null;
+  type: string;
+  deleted: boolean;
+  sha256: string | null;
+  /** The server's answer to "does the head still need KS material" — not the client's guess. */
+  needs_share_material: boolean;
+  /** Superseded blobs of the same node that still owe an envelope; no tag is possible. */
+  history_needing_material: string[];
+}
+
+/**
  * How many 64-character identifiers travel in one query string (issue #230).
  *
  * **The arithmetic is the whole reason for the number.** A `sha256` address or a dedup tag is 64 hex
@@ -997,15 +1014,7 @@ export class SyncClient {
    * Asked because a node is not one blob: the client's tree holds the head of each file, and
    * activation also wants an envelope for every version behind it.
    */
-  preparationOwed(shareId: string): Promise<
-    {
-      node_id: string;
-      sha256: string | null;
-      deleted: boolean;
-      needs_share_material: boolean;
-      history_needing_material: string[];
-    }[]
-  > {
+  preparationOwed(shareId: string): Promise<PreparationEntry[]> {
     return this.json('GET', `/shares/${shareId}/preparation`);
   }
 
