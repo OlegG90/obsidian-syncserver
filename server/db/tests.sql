@@ -1473,6 +1473,14 @@ SELECT expect_fail($$
 $$, '23001', 'root of a live share',
    'soft-delete the root of a live share');
 
+-- Nor removed outright: the foreign key would clear the name, and a live share must keep it.
+SELECT expect_fail($$
+    DELETE FROM nodes
+     WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+       AND id = 'f0000000-0000-0000-0000-0000000000f2'
+$$, '23514', 'live_share_names_its_folder',
+   'removing the folder a live share names');
+
 -- ---- ending a share: nobody may still be in it at commit
 SELECT expect_fail($$
     DO $inner$
@@ -1507,6 +1515,35 @@ SELECT expect_fail($$
     DELETE FROM shares WHERE id = 'c0000000-0000-0000-0000-0000000000c1'
 $$, '23001', 'terminal state',
    'deleting a live share instead of ending it');
+
+-- A cancelled share holds its folder no longer: it can be deleted, and removed for good while
+-- the share's row stays behind with no folder to name.
+SELECT expect_ok($$
+    DO $inner$
+    BEGIN
+        UPDATE shares SET state = 'cancelled', terminal_at = now()
+         WHERE id = 'c0000000-0000-0000-0000-0000000000c2';
+        UPDATE share_members SET finalization_started_at = now()
+         WHERE share_id = 'c0000000-0000-0000-0000-0000000000c2';
+        UPDATE nodes SET share_id = NULL, share_item_id = NULL
+         WHERE share_id = 'c0000000-0000-0000-0000-0000000000c2';
+        UPDATE share_members SET left_at = now()
+         WHERE share_id = 'c0000000-0000-0000-0000-0000000000c2';
+        UPDATE nodes SET deleted_at = now()
+         WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+           AND id = 'f0000000-0000-0000-0000-0000000000f2';
+        DELETE FROM nodes
+         WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+           AND id = 'f0000000-0000-0000-0000-0000000000f2';
+        IF NOT EXISTS (SELECT 1 FROM shares WHERE id = 'c0000000-0000-0000-0000-0000000000c2'
+                          AND subtree_node_id IS NULL) THEN
+            RAISE EXCEPTION 'the share should have stayed, naming no folder';
+        END IF;
+        RAISE EXCEPTION 'undo' USING ERRCODE = 'P0099';
+    EXCEPTION WHEN SQLSTATE 'P0099' THEN
+        NULL;   -- the tests below still need this share and its folder
+    END $inner$
+$$, 'the folder of a cancelled share is deleted and removed');
 
 -- Collecting a terminal share cascades its completed membership rows; this is distinct
 -- from direct membership deletion, which is blocked until finalization is complete.

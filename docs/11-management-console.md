@@ -73,11 +73,10 @@ initiated, wait for each participant to finalize their copy (SH-29), reassign th
 other people's history to the **tombstone**, only then remove its vaults. The console models this as a
 **state**, `deleting`, with progress — not as a button that either works or times out.
 
-The shares the account initiated go **with** it, rows and all. A share and its folder name each other — the
-row names the root, the marked nodes name the row — and the initiator's own copy is never finalized, since no
-client of theirs is left to do it. So the last step removes each share's interior, unmarks its root (whose
-name was under `KV` throughout, SH-01), records the initiator's departure, and deletes the row; only then
-does the tree go. Everybody who joined has finished with the row by then, which is what the wait was for, and
+The shares the account initiated go **with** it, rows and all. The initiator's own copy is never finalized,
+since no client of theirs is left to do it, so the last step removes the tree first, and the share marks with
+it; then it records the account's departures and deletes the rows of its shares. Everybody who joined has
+finished with those rows by then, which is what the wait was for, and
 an invitation nobody answered was withdrawn when the share ended ([05](05-sharing.md)).
 
 The shares the account **joined** wait for nobody. Its copy goes with its tree, so the departure `begin` started

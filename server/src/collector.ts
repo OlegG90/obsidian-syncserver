@@ -24,6 +24,7 @@
  *   - **the delta journal** (`journalTtlSeconds`): append-only, 90-day TTL. Pruning the
  *     oldest rows is what advances `oldestJournalRev`, so a stale cursor eventually gets
  *     `410 journal_ttl` instead of being answered from a gap (docs/04).
+ *   - **the rows of shares that are over**, on that same TTL (D-44).
  *
  * One pass is a single transaction for the database half, then the file deletions that
  * could not be part of it. A crash between the two leaves files, not corruption: an
@@ -39,7 +40,7 @@ import type { Config } from './config.js';
 import { holdForCollector } from './interlock.js';
 import type { Db } from './db.js';
 import type { BlobStore } from './blobs/store.js';
-import { dropSpentClaims, markUnreferenced, REFERENCED, removeSpentTrash, thinVersions } from './retention.js';
+import { dropSpentClaims, dropSpentShares, markUnreferenced, REFERENCED, removeSpentTrash, thinVersions } from './retention.js';
 import { pruneProblems } from './sync-problems.js';
 
 export interface CollectorResult {
@@ -57,6 +58,8 @@ export interface CollectorResult {
   pendingCleared: number;
   blobsRemoved: number;
   journalPruned: number;
+  /** Shares that are over, whose ending the journal has forgotten and nobody is still leaving. */
+  sharesDropped: number;
   /** Sync problems that stopped recurring (#355). */
   problemsPruned: number;
   /** True when another holder of the lock was collecting, or an operator was holding it off. */
@@ -66,7 +69,7 @@ export interface CollectorResult {
 
 const EMPTY: CollectorResult = {
   versionsThinned: 0, trashRemoved: 0, claimsDropped: 0, blobsMarked: 0, blobsUnmarked: 0,
-  partsSwept: 0, unboundDropped: 0, pendingCleared: 0, blobsRemoved: 0, journalPruned: 0, problemsPruned: 0, skipped: false,
+  partsSwept: 0, unboundDropped: 0, pendingCleared: 0, blobsRemoved: 0, journalPruned: 0, sharesDropped: 0, problemsPruned: 0, skipped: false,
 };
 
 export const runCollector = async (
@@ -233,6 +236,7 @@ const sweep = async (db: Db, store: BlobStore, cfg: Config, log: (s: string) => 
     return r.rowCount ?? 0;
   });
   out.journalPruned = pruned;
+  out.sharesDropped = await db.tx((c) => dropSpentShares(c, cfg.limits.journalTtlSeconds));
   out.problemsPruned = await pruneProblems(db);
 
   return out;
@@ -256,14 +260,14 @@ export const startCollector = (db: Db, store: BlobStore, cfg: Config, log = cons
       if (r.skipped) {
         log('collector: skipped, the advisory lock is held elsewhere');
       } else if (
-        r.partsSwept || r.unboundDropped || r.pendingCleared || r.blobsRemoved || r.journalPruned ||
+        r.partsSwept || r.unboundDropped || r.pendingCleared || r.blobsRemoved || r.journalPruned || r.sharesDropped ||
         r.versionsThinned || r.trashRemoved || r.claimsDropped || r.blobsMarked || r.blobsUnmarked
       ) {
         log(
           `collector: ${r.versionsThinned} versions thinned, ${r.trashRemoved} trashed nodes, ` +
             `${r.claimsDropped} claims dropped, ${r.blobsMarked} marked, ${r.blobsUnmarked} unmarked, ` +
             `${r.unboundDropped} unbound, ${r.pendingCleared} pending cleared, ` +
-            `${r.blobsRemoved} blobs, ${r.partsSwept} parts, ${r.journalPruned} journal rows`,
+            `${r.blobsRemoved} blobs, ${r.partsSwept} parts, ${r.journalPruned} journal rows, ${r.sharesDropped} shares`,
         );
       }
     } catch (e) {
