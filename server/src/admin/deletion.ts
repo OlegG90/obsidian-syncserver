@@ -33,7 +33,7 @@ import { removeNodesByDepth, DEPTH } from '../nodes/remove.js';
 import { txGuarded, type Refusal } from '../refusal.js';
 import { departMember } from '../shares/service.js';
 import { record, type Actor } from './audit.js';
-import { PRESENT } from '../shares/membership.js';
+import { JOINED, PRESENT } from '../shares/membership.js';
 
 /** The reserved account authorship is reassigned to. Seeded by `schema.sql` (D-55). */
 const TOMBSTONE = '00000000-0000-0000-0000-000000000000';
@@ -99,6 +99,9 @@ export const deletionProgress = async (db: Db, userId: string): Promise<Deletion
  * implementation of "who is left, and does this end it" is how two answers to one question
  * start. Ending is what makes each participant begin finalizing; nothing here can do it for
  * them.
+ *
+ * Joined, not merely present: an invitation this account never answered is not a departure. It
+ * goes with the account by cascade, and the share it was to carries on without noticing.
  */
 const begin = async (c: PoolClient, user: Actor): Promise<void> => {
   // Sessions first, while the account is still active: a `deleting` account may still be
@@ -109,7 +112,7 @@ const begin = async (c: PoolClient, user: Actor): Promise<void> => {
   const involved = await c.query<{ shareId: string; initiator: string }>(
     `SELECT s.id AS "shareId", s.initiator_id AS initiator
        FROM shares s
-       JOIN share_members m ON m.share_id = s.id AND m.user_id = $1 AND ${PRESENT}
+       JOIN share_members m ON m.share_id = s.id AND m.user_id = $1 AND ${JOINED}
       WHERE s.state <> 'ended' AND s.state <> 'cancelled'
       ORDER BY s.id`,
     [user.id],

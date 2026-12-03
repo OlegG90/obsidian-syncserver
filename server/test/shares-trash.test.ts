@@ -7,7 +7,8 @@
  * and so did every pass of the collector.
  *
  * A suite of its own because the collector works on the whole database: each test here asks about
- * its own rows and never about the counts of a pass.
+ * its own rows and never about the counts of a pass. It sorts after `auth.test.ts`, which has to
+ * meet a database no other suite has claimed, because `openWorld` claims the seeded administrator.
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
@@ -17,6 +18,7 @@ import { loadConfig } from '../src/config.js';
 import {
   activeShare,
   auth,
+  b64,
   closeWorld,
   createFile,
   createNode,
@@ -24,6 +26,7 @@ import {
   leaveBegin,
   openShare,
   openWorld,
+  sha,
   sharedWith,
   theirReplicaNodes,
   trashNode,
@@ -49,18 +52,17 @@ const shareRow = (shareId: string) =>
 
 const folderOf = async (shareId: string): Promise<string> => (await shareRow(shareId))!.folder!;
 
-/** The initiator ends the share and takes their own copy back; only its root is marked. */
-const endAlone = async (shareId: string, folder: string): Promise<void> => {
+/** The initiator ends the share and converts their own copy back, as their client would. */
+const endByInitiator = async (shareId: string): Promise<void> => {
   assert.equal((await leaveBegin(shareId, w.access)).statusCode, 200);
-  const root = await w.db.one<{ name: string; hmac: string }>(
-    `SELECT encode(name_enc, 'base64') AS name, encode(name_hmac, 'hex') AS hmac FROM nodes WHERE vault_id = $1 AND id = $2`,
-    [w.vaultId, folder],
-  );
-  const done = await finalize(
+  const marked = await w.db.query<{ id: string }>(`SELECT id FROM nodes WHERE vault_id = $1 AND share_id = $2`, [
+    w.vaultId,
     shareId,
-    [{ node_id: folder, name_enc: root!.name, name_hmac: root!.hmac, name_key_id: w.vaultKeyId }],
-    w.access,
-  );
+  ]);
+  const nodes = marked.map(({ id }) => ({
+    node_id: id, name_enc: b64(id), name_hmac: sha(Buffer.from(id)), name_key_id: w.vaultKeyId,
+  }));
+  const done = await finalize(shareId, nodes, w.access);
   assert.equal(done.statusCode, 204, done.body);
 };
 
@@ -75,7 +77,7 @@ describe('the folder of a share that is over', () => {
   it('leaves with the rest of the trash when the trash is emptied', async () => {
     const shareId = await activeShare('emptied');
     const folder = await folderOf(shareId);
-    await endAlone(shareId, folder);
+    await endByInitiator(shareId);
     const file = await createFile(folder, 'note', 'a note beside the share', w.vaultKeyId);
     await trashNode(file.nodeId);
     await trashNode(folder);
@@ -90,7 +92,7 @@ describe('the folder of a share that is over', () => {
   it('does not stop the collector', async () => {
     const shareId = await activeShare('collected');
     const folder = await folderOf(shareId);
-    await endAlone(shareId, folder);
+    await endByInitiator(shareId);
     await trashNode(folder);
 
     await collect();
@@ -100,7 +102,7 @@ describe('the folder of a share that is over', () => {
   it('does not stop a reset of the vault it was in', async () => {
     const shareId = await activeShare('reset');
     const folder = await folderOf(shareId);
-    await endAlone(shareId, folder);
+    await endByInitiator(shareId);
 
     const r = await w.app.inject({ method: 'POST', url: `/vaults/${w.vaultId}/reset`, headers: auth() });
     assert.equal(r.statusCode, 200, r.body);
@@ -137,7 +139,7 @@ describe('the folder of a share that is over', () => {
 describe('the row of a share that is over', () => {
   it('is collected once the journal has forgotten the ending and nobody holds a copy', async () => {
     const shareId = await activeShare('forgotten');
-    await endAlone(shareId, await folderOf(shareId));
+    await endByInitiator(shareId);
 
     await collect();
     assert.ok(await shareRow(shareId), 'a fresh ending is still news to somebody offline');
@@ -147,12 +149,27 @@ describe('the row of a share that is over', () => {
     assert.equal(await shareRow(shareId), undefined);
   });
 
+  it('is collected the same way when the share was cancelled', async () => {
+    const shareId = (await openShare(await createNode('folder', 'never-opened'))).json().share_id;
+    const cancelled = await w.app.inject({ method: 'POST', url: `/shares/${shareId}/cancel`, headers: auth() });
+    assert.equal(cancelled.statusCode, 204, cancelled.body);
+    await endedLongAgo(shareId);
+
+    await collect();
+    assert.equal(await shareRow(shareId), undefined);
+  });
+
   it('waits for a participant who has not converted their copy, however long ago it ended', async () => {
     const { shareId } = await sharedWith('owed');
-    assert.equal((await leaveBegin(shareId, w.access)).statusCode, 200);
+    await endByInitiator(shareId);
     await endedLongAgo(shareId);
 
     await collect();
     assert.ok(await shareRow(shareId), 'their names are still under the share key this row hands them');
+
+    const theirs = await finalize(shareId, await theirReplicaNodes(shareId));
+    assert.equal(theirs.statusCode, 204, theirs.body);
+    await collect();
+    assert.equal(await shareRow(shareId), undefined, 'and once they have, their membership goes with it');
   });
 });

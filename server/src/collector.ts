@@ -36,11 +36,13 @@
  * A pass holds an advisory lock for its duration, which is both mutual exclusion between
  * collectors and the switch docs/08 needs to keep one out of a backup window.
  */
+import type { PoolClient } from 'pg';
 import type { Config } from './config.js';
 import { holdForCollector } from './interlock.js';
 import type { Db } from './db.js';
 import type { BlobStore } from './blobs/store.js';
-import { dropSpentClaims, dropSpentShares, markUnreferenced, REFERENCED, removeSpentTrash, thinVersions } from './retention.js';
+import { dropSpentClaims, markUnreferenced, REFERENCED, removeSpentTrash, thinVersions } from './retention.js';
+import { JOINED } from './shares/membership.js';
 import { pruneProblems } from './sync-problems.js';
 
 export interface CollectorResult {
@@ -240,6 +242,29 @@ const sweep = async (db: Db, store: BlobStore, cfg: Config, log: (s: string) => 
   out.problemsPruned = await pruneProblems(db);
 
   return out;
+};
+
+/**
+ * Remove the rows of shares that are over and that nobody has any more use for (D-44).
+ *
+ * The row of an ended share is kept for two readers. Somebody who was offline learns of the ending
+ * from it, which is bounded by the journal TTL: past that their cursor is refused and they resync.
+ * And somebody whose copy is still named under the share key is handed that key from it, which is
+ * bounded by nothing but their own client — so a participant who has not finished leaving holds the
+ * row however old the ending is. The memberships that did finish go with it by cascade.
+ *
+ * The mark is asked about as well as the membership, though a member cannot finish leaving while
+ * they hold one: `nodes.share_id` is RESTRICT, and one row it refused would fail the whole pass.
+ */
+const dropSpentShares = async (c: PoolClient, journalTtlSeconds: number): Promise<number> => {
+  const r = await c.query(
+    `DELETE FROM shares s
+      WHERE s.terminal_at < now() - make_interval(secs => $1::double precision)
+        AND NOT EXISTS (SELECT 1 FROM share_members m WHERE m.share_id = s.id AND ${JOINED})
+        AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.share_id = s.id)`,
+    [journalTtlSeconds],
+  );
+  return r.rowCount ?? 0;
 };
 
 /**

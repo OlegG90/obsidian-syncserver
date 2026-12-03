@@ -20,7 +20,6 @@
  */
 import type { PoolClient } from 'pg';
 import { DEPTH, removeNodesByDepth } from './nodes/remove.js';
-import { JOINED } from './shares/membership.js';
 
 /**
  * Thin history down to the ladder (docs/03), with each account's own outer bound.
@@ -91,29 +90,6 @@ export const removeSpentTrash = async (c: PoolClient): Promise<number> => {
   );
 
   return removeNodesByDepth(c, doomed.rows);
-};
-
-/**
- * Remove the rows of shares that are over and that nobody has any more use for (D-44).
- *
- * The row of an ended share is kept for two readers. Somebody who was offline learns of the ending
- * from it, which is bounded by the journal TTL: past that their cursor is refused and they resync.
- * And somebody whose copy is still named under the share key is handed that key from it, which is
- * bounded by nothing but their own client — so a participant who has not finished leaving holds the
- * row however old the ending is. The memberships that did finish go with it by cascade.
- *
- * The mark is asked about as well as the membership, though a member cannot finish leaving while
- * they hold one: `nodes.share_id` is RESTRICT, and one row it refused would fail the whole pass.
- */
-export const dropSpentShares = async (c: PoolClient, journalTtlSeconds: number): Promise<number> => {
-  const r = await c.query(
-    `DELETE FROM shares s
-      WHERE s.terminal_at < now() - make_interval(secs => $1::double precision)
-        AND NOT EXISTS (SELECT 1 FROM share_members m WHERE m.share_id = s.id AND ${JOINED})
-        AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.share_id = s.id)`,
-    [journalTtlSeconds],
-  );
-  return r.rowCount ?? 0;
 };
 
 /**

@@ -90,6 +90,21 @@ describe('deleting an account whose shares had other people in them', () => {
     assert.equal(stranger!.fin, null, 'and the stranger is still a live participant');
   });
 
+  it('takes somebody who was invited and never answered, and leaves the shares alone', async () => {
+    // An invitation is not a departure to make. Treated as one it refused the deletion where
+    // others had joined, and ended the share for its initiator where nobody had yet.
+    const asked = await makeAccount('asked');
+    for (const { shareId } of [joined, invited]) assert.equal((await inviteTo(shareId, asked.id)).statusCode, 204);
+
+    const r = await w.app.inject({ method: 'POST', url: `/admin/accounts/${asked.id}/deletion`, headers: asAdmin() });
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal(r.json().finished, true, r.body);
+    const states = await w.db.query<{ state: string }>(`SELECT state::text AS state FROM shares WHERE id = ANY($1::uuid[])`, [
+      [joined.shareId, invited.shareId],
+    ]);
+    assert.deepEqual(states.map((s) => s.state), ['active', 'active']);
+  });
+
   it('waits for the participant who joined, and only for them', async () => {
     const r = await advance();
     assert.equal(r.statusCode, 200, r.body);

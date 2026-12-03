@@ -1680,8 +1680,8 @@ describe('sharing a folder again after the first one is over', () => {
   });
 
   it('keeps the finished share on record, because participants keep their copies', async () => {
-    // Terminal rows are not swept: an offline device still has to learn the share ended, and
-    // the history of who wrote what does not stop being true.
+    // Ending keeps the row: an offline device still has to learn the share ended. When it goes
+    // is the collector's, in `shares-trash.test.ts`.
     const folder = await createNode('folder', `record-${randomUUID()}`);
     const shareId = (await openShare(folder)).json().share_id;
     await w.app.inject({ method: 'POST', url: `/shares/${shareId}/leave/begin`, headers: auth() });

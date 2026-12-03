@@ -1079,8 +1079,8 @@ CREATE INDEX shares_initiator ON shares (initiator_id);
 -- leaving, and trying again: `duplicate key value violates unique constraint`, on a share
 -- everybody had already left.
 --
--- Terminal rows stay, and must: participants keep their copies and their history, and an
--- offline device still has to learn the share ended.
+-- Terminal rows stay beside it until the collector takes them: an offline device still has to
+-- learn the share ended.
 CREATE UNIQUE INDEX shares_one_live_per_folder
     ON shares (initiator_vault_id, subtree_node_id)
     WHERE state IN ('preparing', 'active');
@@ -1130,6 +1130,10 @@ CREATE INDEX share_members_live
 -- A share is rooted at a LIVE FOLDER of the initiator's own vault (SH-01), and no share
 -- nesting. The composite FK pins the root to the initiator's vault; these checks add
 -- "is a folder", "is alive", and "not already/inside a share".
+--
+-- It also fires when a removed folder clears the name of a share that is over, and must let that
+-- through: with no folder to read, every comparison below is NULL and refuses nothing. A null-safe
+-- `IS DISTINCT FROM` here would put back the trash nobody could empty.
 CREATE FUNCTION shares_check_root() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE

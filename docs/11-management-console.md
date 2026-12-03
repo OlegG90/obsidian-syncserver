@@ -83,7 +83,8 @@ The shares the account **joined** wait for nobody. Its copy goes with its tree, 
 for it is finished by the procedure rather than by a client — which is the point: the accounts deleted are the
 ones whose owner lost the passphrase with no recovery code, or stopped coming. A share it was in carries on
 for everybody else, or ends if it was the last participant besides the initiator (SH-07), and then waits on
-the initiator's own pass like any other ending.
+the initiator's own pass like any other ending. An invitation the account never answered is no departure
+at all: it goes with the account, and the share it was to stays as it was.
 
 The tombstone is a reserved account with no keys and no way in, and the history it inherits keeps saying
 "written by an account that is gone" rather than "written by nobody" — the version rows stay, only the name
