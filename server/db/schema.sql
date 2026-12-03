@@ -113,7 +113,8 @@ INSERT INTO schema_migrations (id, name, checksum) VALUES
     (5, 'backup-schedule', 'cb2b4c2ba9c651dd0ba3649067fff5829db0ee81850491d52607cdd6b2ec7068'),
     (6, 'share-history-needs-no-tag', '141b83bd48a03d3e4a5e589278e57f652b9235b9de2d72b15544dee86b446bbe'),
     (7, 'live-under-live', '5f6f914c75c4c8c356d4712695b650c89bdee1a09fddc62b60eb7750d93052d2'),
-    (8, 'sync-problem-detail', '7a2526f959a41573a3cf3479c2cc5b9e886d8ed47f94094d2de77bf456f9eeb1');
+    (8, 'sync-problem-detail', '7a2526f959a41573a3cf3479c2cc5b9e886d8ed47f94094d2de77bf456f9eeb1'),
+    (9, 'ended-share-frees-its-folder', '3d7fd0a3b7a151a1023131d8a0d91eba77b488ff98f9be6c05b0af5f402d3c2b');
 
 -- An epoch may only ever go UP. Lowering one silently makes stale cursors look current
 -- again — the exact failure the epoch exists to prevent. Shared by server_meta and
@@ -1034,7 +1035,8 @@ CREATE TABLE shares (
     initiator_id    uuid        NOT NULL REFERENCES users ON DELETE CASCADE,
     -- Which of the initiator's vaults the shared folder lives in, and the node within it.
     initiator_vault_id uuid     NOT NULL,
-    subtree_node_id uuid        NOT NULL,
+    -- NULL only once the share is over and that folder has been removed for good.
+    subtree_node_id uuid,
     state           share_state NOT NULL DEFAULT 'preparing',
     root_item_id    uuid        NOT NULL DEFAULT gen_random_uuid(),
     -- The share key: a TRANSPORT key, not a storage scope (SH-Encrypted). The initiator's
@@ -1052,12 +1054,18 @@ CREATE TABLE shares (
         (subtree_key_id IS NULL) = (wrapped_key_initiator IS NULL)
         AND (subtree_key_id IS NULL) = (subtree_key_scope_kind IS NULL)),
     CONSTRAINT terminal_state_carries_a_time CHECK ((state IN ('cancelled', 'ended')) = (terminal_at IS NOT NULL)),
+    CONSTRAINT live_share_names_its_folder CHECK (state IN ('cancelled', 'ended') OR subtree_node_id IS NOT NULL),
 
     -- One LIVE share per folder — see the partial index below, which is where that rule
     -- lives. It cannot be a table constraint: a plain UNIQUE would hold a folder's slot for
     -- ever, and re-sharing is not merely allowed but specified (SH-08).
     FOREIGN KEY (initiator_id, initiator_vault_id) REFERENCES vaults (user_id, id),
-    FOREIGN KEY (initiator_vault_id, subtree_node_id) REFERENCES nodes (vault_id, id),
+    -- SET NULL, because the row outlives the share (D-44) and must not hold the folder for as
+    -- long: one that did could be deleted and then never leave the trash, and everything that
+    -- removes nodes in a set failed whole on it. A LIVE share's folder is still safe — the CHECK
+    -- above refuses the NULL.
+    FOREIGN KEY (initiator_vault_id, subtree_node_id) REFERENCES nodes (vault_id, id)
+        ON DELETE SET NULL (subtree_node_id),
     FOREIGN KEY (subtree_key_id, subtree_key_scope_kind) REFERENCES key_scopes (id, kind)
 );
 
@@ -1071,8 +1079,8 @@ CREATE INDEX shares_initiator ON shares (initiator_id);
 -- leaving, and trying again: `duplicate key value violates unique constraint`, on a share
 -- everybody had already left.
 --
--- Terminal rows stay, and must: participants keep their copies and their history, and an
--- offline device still has to learn the share ended.
+-- Terminal rows stay beside it until the collector takes them: an offline device still has to
+-- learn the share ended.
 CREATE UNIQUE INDEX shares_one_live_per_folder
     ON shares (initiator_vault_id, subtree_node_id)
     WHERE state IN ('preparing', 'active');
@@ -1122,6 +1130,10 @@ CREATE INDEX share_members_live
 -- A share is rooted at a LIVE FOLDER of the initiator's own vault (SH-01), and no share
 -- nesting. The composite FK pins the root to the initiator's vault; these checks add
 -- "is a folder", "is alive", and "not already/inside a share".
+--
+-- It also fires when a removed folder clears the name of a share that is over, and must let that
+-- through: with no folder to read, every comparison below is NULL and refuses nothing. A null-safe
+-- `IS DISTINCT FROM` here would put back the trash nobody could empty.
 CREATE FUNCTION shares_check_root() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
@@ -1983,7 +1995,8 @@ CREATE CONSTRAINT TRIGGER nodes_unmark_drops_history
     FOR EACH ROW EXECUTE FUNCTION nodes_check_history_on_unmark();
 
 -- Ending a share is a STATE CHANGE, not a DELETE: offline participants must still learn
--- of it from their delta. The collector removes the row after the journal TTL.
+-- of it from their delta. The collector removes the row after the journal TTL, once every
+-- participant has finished leaving.
 CREATE FUNCTION shares_reject_live_delete() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -2010,7 +2023,7 @@ BEGIN
        AND EXISTS (SELECT 1 FROM shares s
                     WHERE s.initiator_vault_id = NEW.vault_id
                       AND s.subtree_node_id = NEW.id
-                      AND s.state <> 'ended') THEN
+                      AND s.state NOT IN ('cancelled', 'ended')) THEN
         RAISE EXCEPTION 'node % is the root of a live share; end it first', NEW.id
             USING ERRCODE = 'restrict_violation';
     END IF;

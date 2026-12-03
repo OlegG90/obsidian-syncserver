@@ -187,7 +187,7 @@ mean the space problem waits for a front end.
 
 ### The mark and sweep
 
-[03](03-data-model.md) specifies seven steps; `collector.ts` implements the TTL sweeps and says so in its
+[03](03-data-model.md) specifies the steps; `collector.ts` implements the TTL sweeps and says so in its
 own header. The rest is this milestone, and its traps are already written down — they become tests, not
 comments:
 

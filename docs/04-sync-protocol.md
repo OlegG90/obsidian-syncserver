@@ -111,10 +111,13 @@ record, vault row and unnamed root for that supplied UUID; it never assigns an i
 **`DELETE /vaults/{vault_id}` waits longer than "no live share".** It needs the vault to have no non-root
 nodes and to be named by no `shares` or `share_members` row at all — and an **ended** share keeps naming it.
 Ending a share is a state change, not a delete (D-44), because offline participants must still learn of it
-from their delta, so the collector removes that row only after the journal TTL. A vault that hosted a share
-is therefore undeletable for up to 90 days after the share ends, even when it is empty and the share is long
-over. The endpoint reports that as a reason rather than a bare conflict; there is no way to shorten it that
-does not take the news away from someone who was offline. `POST /vaults/{vault_id}/reset` is the explicit client-wins
+from their delta, so the collector removes that row only after the journal TTL, and only once every
+participant has finished leaving ([03](03-data-model.md)). A vault that hosted a share is therefore
+undeletable for 90 days after the share ends, and longer while somebody still has a copy to convert, even
+when it is empty and the share is long over. The endpoint reports that as a reason rather than a bare
+conflict; there is no way to shorten it that does not take the news away from someone who was offline. The
+shared folder itself is not held with the vault: it is deleted, and removed from the trash, like any other.
+`POST /vaults/{vault_id}/reset` is the explicit client-wins
 operation: it hard-deletes only unshared nodes, retains the root, every marked share replica **and the
 ancestor chain each replica hangs from** (`parent_id` is `ON DELETE RESTRICT`, so a delete set that ignored
 those parents would simply fail), increments that vault's `reset_epoch`, and returns the new epoch before

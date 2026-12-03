@@ -49,7 +49,7 @@ export type Refusal =
   | { kind: 'already_settled' }
   /** A pairing exists and nobody has approved it yet — a state to wait in, not a fault. */
   | { kind: 'not_approved' }
-  /** An ended share still names this vault, and will until the journal TTL prunes it (D-44). */
+  /** A share names this vault, and one that is over does until the collector takes its row (D-44). */
   | { kind: 'named_by_a_share' }
   /** That vault id already exists for this account — the ordinary retry, not a fault. */
   | { kind: 'vault_exists' }

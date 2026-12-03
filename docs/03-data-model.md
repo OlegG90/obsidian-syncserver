@@ -65,7 +65,7 @@ erDiagram
 | `user_blobs` | PK `(user_id, sha256)`, `refs_own`, `refs_pending`, `pending_since`, `pending_device_id` | quota accounting, **per account across all its vaults**: the complete set of blobs the account holds. Quota = `SUM(size)` over these rows, and nowhere else (AC-Q2). Because keys are per vault, the same file in two vaults is two blobs counted twice (AC-09). `pending_device_id` attributes an unbound upload for the sweep. **There is no share counter** — a replica is own content, charged through `refs_own` like anything else (SH-03) |
 | `journal` | PK `(vault_id, rev)`, `node_id`, `prev_parent_id`, `op`, `node_rev`, `at` | the **delta log**, 90-day TTL. Append-only. One per **vault** (AC-12): a propagated write appends to the journal of whichever vault holds each participant's replica, so nobody ever reads someone else's |
 | `versions` | PK `(vault_id, node_id, rev)`, `sha256`, `size`, `at`, `author_id` | **history**, with its own retention policy. Keyed by the full node identity and revision, so a rename does not touch it. `author_id` is the **original writer**, which in a share is routinely another account (SH-19) — that is what makes account deletion a procedure rather than a query, now across up to eight vaults. It is `NOT NULL` with `ON DELETE RESTRICT`, so a deleted account's rows are **reassigned to the tombstone**, never nulled: "written by somebody who has left" is a different fact from "written by nobody" |
-| `shares` | `id`, `initiator_id`, `initiator_vault_id`, `subtree_node_id`, `root_item_id`, `state`, `subtree_key_id`, `wrapped_key_initiator`, `created_at`, `terminal_at` | a share is a folder of one of the initiator's vaults plus participants. `(initiator_vault_id, subtree_node_id)` is the **initiator's** node for that folder — a full node key, since ids are per vault now; every other participant's copy is found through `nodes.share_id` + `share_item_id`. Its state machine is `preparing → active → ended` or `preparing → cancelled`; terminal states share one `terminal_at` timestamp and never reopen. `preparing` is an additive, resumable metadata pass that blocks only invite/join. No mode or role (SH-10), no assets policy (SH-26), no sequence counter, no preparation lease, and **no key epoch** — the share key is never rotated (D-10), so there is no generation to name |
+| `shares` | `id`, `initiator_id`, `initiator_vault_id`, `subtree_node_id`, `root_item_id`, `state`, `subtree_key_id`, `wrapped_key_initiator`, `created_at`, `terminal_at` | a share is a folder of one of the initiator's vaults plus participants. `(initiator_vault_id, subtree_node_id)` is the **initiator's** node for that folder — a full node key, since ids are per vault now; every other participant's copy is found through `nodes.share_id` + `share_item_id`. Its state machine is `preparing → active → ended` or `preparing → cancelled`; terminal states share one `terminal_at` timestamp and never reopen. A share that is over does not hold its folder: removing the folder for good clears `subtree_node_id`, and the `live_share_names_its_folder` CHECK allows that only in a terminal state. `preparing` is an additive, resumable metadata pass that blocks only invite/join. No mode or role (SH-10), no assets policy (SH-26), no sequence counter, no preparation lease, and **no key epoch** — the share key is never rotated (D-10), so there is no generation to name |
 | `share_members` | PK `(share_id, user_id)`, `vault_id`, `invited_at`, `joined_at`, `finalization_started_at`, `left_at`, `wrapped_key` | one row per participant, the initiator included. `vault_id` is the vault the participant **accepted in**, where their replica lives (AC-Q4) — set when they join, from the vault their client is running in rather than from an answer they had to give. `finalization_started_at` stops propagation immediately while that member's client converts its copy to private KV metadata; `left_at` means the conversion committed. **No freeze column and no key epoch**: over quota is an account state (`users.frozen_at`), and the share key is never rotated |
 
 ## What the schema seeds
@@ -202,7 +202,7 @@ answers "have I uploaded this before".
 | `shares_no_delete_while_live` | a live share is ended, not deleted | D-44 |
 | `shares_ended_leaves_nobody` | an `ended` share has no participant with `left_at IS NULL`. **Deferred** | SH-07, SH-17 |
 | `nodes_share_membership_is_real` | the share mark is checked **both ways**: a marked node is the share's root item or has a parent in the same share, its owner is a live participant, and it sits in the vault that participant accepted in; and a node inside a shared folder is **itself** marked. **Deferred** | D-105, AC-Q4, SH-26 |
-| `nodes_no_delete_of_share_root` | the root of a live share cannot be soft-deleted; end the share first | SH-17 |
+| `nodes_no_delete_of_share_root` | the root of a live share (`preparing` or `active`) cannot be soft-deleted; end or cancel the share first | SH-17 |
 | `nodes_unmark_drops_history` | clearing a share mark leaves an added participant's node with no version rows; the initiator keeps theirs. **Deferred** | SH-22, SH-25 |
 | `nodes_frozen_account_sends_nothing` | while an account is frozen, nothing that **grows** usage may be written in any of its vaults, and its replicas do not move at all in either direction. Renames, moves and deletes of its own content stay allowed, because deleting is the only way out; so does unsharing a replica node on leaving, which changes nothing but its name and mark (#338). Both refusals carry `HINT 'frozen'`, answered as `frozen` (#339) | SH-20 |
 
@@ -333,9 +333,11 @@ live counter drifts, and an error towards zero means data loss.
 6. hold quarantine (`GC_QUARANTINE_SECONDS`, 7 days) — protection against a race with an active upload
 7. re-check the references, then delete from storage and the blobs row; binding a blob
    between the mark and the sweep clears gc_marked_at
+8. prune the journal past its TTL, then remove the shares that ended or were cancelled
+   longer ago than that and that no participant is still leaving
 ```
 
-Four details that are not cosmetic:
+Five details that are not cosmetic:
 
 - **step 5 counts `refs_pending`, and step 7 looks again.** An unbound upload has no node and no version —
   its only reference is the `user_blobs` row that step 3 protects until the TTL expires. Marking on nodes and
@@ -350,7 +352,11 @@ Four details that are not cosmetic:
 - **thinning precedes marking, in the same pass.** The reverse order leaves a window where a version row
   exists but its blob is already gone;
 - **`blob_keys` is never collected on its own.** Envelopes disappear only with the blob. Tidying up "the
-  envelopes of a dissolved share" would cut detached ex-members off from folders that are now their own.
+  envelopes of a dissolved share" would cut detached ex-members off from folders that are now their own;
+- **step 8 waits for people as well as for time.** The row of a share that is over tells an offline
+  participant that it ended, which the journal TTL bounds (D-44), and hands the share key to a participant
+  whose copy is still named under it, which nothing bounds. Somebody who has not finished leaving keeps the
+  row, however old the ending is.
 
 ## Retention
 

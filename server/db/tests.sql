@@ -1473,6 +1473,14 @@ SELECT expect_fail($$
 $$, '23001', 'root of a live share',
    'soft-delete the root of a live share');
 
+-- Nor removed outright: the foreign key would clear the name, and a live share must keep it.
+SELECT expect_fail($$
+    DELETE FROM nodes
+     WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+       AND id = 'f0000000-0000-0000-0000-0000000000f2'
+$$, '23514', 'live_share_names_its_folder',
+   'removing the folder a live share names');
+
 -- ---- ending a share: nobody may still be in it at commit
 SELECT expect_fail($$
     DO $inner$
@@ -1521,9 +1529,21 @@ SELECT expect_ok($$
          WHERE share_id = 'c0000000-0000-0000-0000-0000000000c2';
         UPDATE share_members SET left_at = now()
          WHERE share_id = 'c0000000-0000-0000-0000-0000000000c2';
+        -- Over, it holds its folder no longer: the folder is deleted and removed for good, and the
+        -- row stays behind naming none.
+        UPDATE nodes SET deleted_at = now()
+         WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+           AND id = 'f0000000-0000-0000-0000-0000000000f2';
+        DELETE FROM nodes
+         WHERE vault_id = 'ff000000-0000-0000-0000-000000000001'
+           AND id = 'f0000000-0000-0000-0000-0000000000f2';
+        IF NOT EXISTS (SELECT 1 FROM shares WHERE id = 'c0000000-0000-0000-0000-0000000000c2'
+                          AND subtree_node_id IS NULL) THEN
+            RAISE EXCEPTION 'the share should have stayed, naming no folder';
+        END IF;
         DELETE FROM shares WHERE id = 'c0000000-0000-0000-0000-0000000000c2';
     END $inner$
-$$, 'terminal share cleanup cascades completed memberships');
+$$, 'a terminal share outlives its folder, and its cleanup cascades completed memberships');
 
 -- ---- the two kinds of account (D-115)
 

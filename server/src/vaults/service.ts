@@ -133,7 +133,8 @@ export const renameVault = async (db: Db, userId: string, vaultId: string, nameE
  * **The one refusal that stays** is a share, and the reason surprises people: an **ended** share still
  * names the vault it lived in until the collector takes its row after the journal TTL. Ending a share is
  * a state change rather than a delete (D-44), because participants who were offline must still learn of it
- * from their delta — so a vault that hosted a share stays undeletable for up to 90 days after it ends.
+ * from their delta — so a vault that hosted a share stays undeletable for 90 days after it ends, and for
+ * as long after that as somebody has not finished leaving it.
  * What a share holds is other people's access, which is not this account's to tidy away (SH-27).
  *
  * **Not this device's own vault**, and that is refused where the connection lives — on the device
