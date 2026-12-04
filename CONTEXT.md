@@ -192,7 +192,8 @@ It says the copy **arrived** — not that the archive can be read, which is a di
 nothing here checks automatically. `backup_runs.verified_at` records it. Two things run the check, and
 both are tails of an act somebody asked for: the console's **Verify** button, and each backup's own
 pass over the copy it just wrote — taken **after** the row settles and the window shuts, because a walk
-over a copy that can no longer change has no reason to keep writes refused (#225).
+over a copy that can no longer change has no reason to keep writes refused (#225). The start after a restore
+looks for the same missing blobs in a copy that does not say what it is (D-145), and calls nothing verified.
 
 **Only taking a backup can happen on a schedule** (D-141), and only once an operator has turned the
 schedule on in the console: a time, the weekdays, a time zone, and how many of its own copies to keep.

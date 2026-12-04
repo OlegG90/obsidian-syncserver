@@ -9,8 +9,15 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { copyAt, type BackupCopy } from './backup-copy.js';
 import type { Db } from './db.js';
 
-/** A `backup_runs` row as PostgreSQL spells it in JSON. Read back by PostgreSQL too, which checks it. */
-export type RunRecord = Record<string, unknown>;
+/**
+ * A `backup_runs` row as PostgreSQL spells it in JSON. The fields named are the ones this server reads;
+ * the rest is read back by PostgreSQL, which is also what checks it.
+ */
+export interface RunRecord {
+  status?: string;
+  db_done_at?: string | Date;
+  [column: string]: unknown;
+}
 
 /**
  * Put the run's row, as it stands now, into its copy.
@@ -42,12 +49,18 @@ export const writeRecord = async (
   }
 };
 
-/** The record in this copy, or nothing: absent, torn and edited into nonsense all mean "ask the disk". */
+/**
+ * The record in this copy, or nothing when it carries none.
+ *
+ * @throws when there is one and it cannot be read, with the reason.
+ */
 export const readRecord = async (copy: BackupCopy): Promise<RunRecord | undefined> => {
-  try {
-    const parsed: unknown = JSON.parse(await readFile(copy.record, 'utf8'));
-    return typeof parsed === 'object' && parsed !== null ? (parsed as RunRecord) : undefined;
-  } catch {
-    return undefined;
-  }
+  const text = await readFile(copy.record, 'utf8').catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return undefined;
+    throw e;
+  });
+  if (text === undefined) return undefined;
+  const parsed: unknown = JSON.parse(text);
+  if (typeof parsed !== 'object' || parsed === null) throw new Error('it does not hold a run');
+  return parsed as RunRecord;
 };

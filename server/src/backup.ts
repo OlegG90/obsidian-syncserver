@@ -289,6 +289,13 @@ export const runBackup = async (
   return { ...run, error: selfCheckError };
 };
 
+/** What a check found wrong, as a run's row says it; nothing for a copy that is whole. */
+export const whatTheCopyLacks = (out: { missing: string[]; checked: number }): string | undefined =>
+  out.missing.length > 0 ? `${out.missing.length} of ${out.checked} blobs missing from the copy` : undefined;
+
+/** Why a run whose process went is a failure. */
+export const INTERRUPTED = 'interrupted by a restart';
+
 /**
  * Check a run's copy and put what is wrong with it, if anything, on the run's row.
  *
@@ -299,7 +306,7 @@ export const runBackup = async (
  */
 const selfCheck = async (db: Db, copy: CopyReader, runId: string): Promise<string | undefined> => {
   const wrong = await verifyBackup(db, copy, runId).then(
-    (out) => (out.missing.length > 0 ? `${out.missing.length} of ${out.checked} blobs missing from the copy` : undefined),
+    whatTheCopyLacks,
     (e: unknown) => `self-check failed: ${e instanceof Error ? e.message : String(e)}`,
   );
   if (wrong) {
@@ -322,9 +329,10 @@ export const settleInterruptedRuns = async (db: Db): Promise<number> => {
     `UPDATE backup_runs
         SET status = 'failed', finished_at = now(),
             window_closed_at = COALESCE(window_closed_at, now()),
-            error = 'interrupted by a restart'
+            error = $1
       WHERE status = 'running'
       RETURNING id`,
+    [INTERRUPTED],
   );
   return rows.length;
 };

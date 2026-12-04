@@ -4,7 +4,7 @@ import { assertPgDumpMatches, legsFor, pgDumpVersion, serverVersionLine } from '
 import { hasActiveAdministrator } from './bootstrap.js';
 import { startBackupSchedule } from './backup-scheduler.js';
 import { copyAt } from './backup-copy.js';
-import { reconcileRuns } from './backup-reconcile.js';
+import { reconcileRuns, recordOlderRuns } from './backup-reconcile.js';
 import { startCollector } from './collector.js';
 import { openStore } from './blobs/store.js';
 import { loadConfig } from './config.js';
@@ -144,10 +144,10 @@ if (interrupted > 0) {
   );
 }
 
-// The copies on disk that the history does not know, which a restore leaves behind (D-145). Before the
-// schedule starts, because retention counts rows. Never a reason not to start: what it could not list is
-// still on disk, and the next start asks again.
-await reconcileRuns(db, cfg.backup.destination, { restored: restoreHalted() }).catch((e: unknown) => {
+// A restore leaves copies on disk that the history does not know, and an older release left copies that do
+// not say what they are (D-145). `buildApp` has settled which start this is. Never a reason not to start:
+// nothing on disk changes hands, and the next start asks again.
+await (restoreHalted() ? reconcileRuns : recordOlderRuns)(db, cfg.backup.destination).catch((e: unknown) => {
   console.warn(`the backup history could not be compared with the directory: ${e instanceof Error ? e.message : String(e)}`);
 });
 

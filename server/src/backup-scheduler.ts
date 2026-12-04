@@ -17,6 +17,7 @@ import { removeBackupCopy } from './backup-remove.js';
 import type { BackupScheduleView } from '@syncserver/shared';
 import { CATCH_UP_MS, claimDue, KEEP_MAX, lastDue, nextRun, readSchedule, type StoredSchedule } from './backup-schedule.js';
 import type { Db } from './db.js';
+import { restoreHalted } from './restore.js';
 
 export interface ScheduleDeps {
   /** The configured backup directory — every run writes a subdirectory of it. */
@@ -93,6 +94,10 @@ export const takeScheduledBackup = async (
   now = new Date(),
   log: (m: string) => void = console.log,
 ): Promise<'none' | 'missed' | 'busy' | 'ok' | 'failed'> => {
+  // Not before a person has confirmed the restore (D-145). The schedule came back with the database, as old
+  // as it is, and its sweep would hold the copies on disk to a number somebody may have raised since.
+  if (restoreHalted()) return 'none';
+
   const claim = await claimDue(db, now);
   if (!claim) return 'none';
 

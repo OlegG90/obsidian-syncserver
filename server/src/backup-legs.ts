@@ -165,5 +165,12 @@ export const legsFor = (
  */
 export const backupRunDir = (stamp: string): string => `backup-${stamp}`;
 
+/** When a run began, read back out of its directory's name; nothing for a name that says no instant. */
+export const startedOf = (runDir: string): Date | undefined => {
+  const m = /^backup-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/.exec(runDir);
+  const at = m ? new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at : undefined;
+};
+
 /** This run's own directory under the backup destination. */
 export const runDirOf = (destination: string, runDir: string): string => join(destination, runDir);

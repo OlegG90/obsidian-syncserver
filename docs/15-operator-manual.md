@@ -439,8 +439,8 @@ the command's own output, says why. Confirm and restore again from **Backups**, 
 without confirming. Confirming first is safe: devices resync and remove nothing.
 
 **The copies taken after the one you restored are still in the list**, and can be restored or removed. One
-taken by a release that did not yet write `run.json` beside the copy comes back as taken by hand, so the
-schedule's number does not remove it: remove those yourself ([08](08-backup-restore.md), D-145).
+with no `run.json` beside it comes back as taken by hand, so the schedule does not remove it: remove those
+yourself ([08](08-backup-restore.md), D-145).
 
 **Console → the restore screen → Confirm the restore.** It raises the epoch above anything ever issued,
 records the act in the audit log, and lifts the halt in the same moment — no restart.
@@ -448,6 +448,8 @@ records the act in the audit log, and lifts the halt in the same moment — no r
 Then, the parts only you can do:
 
 - every client will resync on its next pass. A long synchronisation is **expected**, not a fault;
+- **look at the backup schedule.** It went back with everything else, including how many copies to keep, and
+  its next run removes scheduled copies past that number. It takes none until you have confirmed;
 - verify the restored copy against the blobs, and note anything the copy could not restore;
 - **tell the people who use the server**, so the resync does not read as data loss.
 

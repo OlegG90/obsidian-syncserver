@@ -1,5 +1,5 @@
 /**
- * Making the history agree with the backup directory (D-145).
+ * Making the history agree with the backup directory after a restore (D-145).
  *
  * A restore brings `backup_runs` back as it stood when the copy was taken. The copies taken since are
  * still on disk with no row: absent from the console, so nobody can restore or remove them, and past the
@@ -10,19 +10,13 @@
  */
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { missingBlobs } from './backup.js';
+import { INTERRUPTED, missingBlobs, whatTheCopyLacks } from './backup.js';
 import { copyAt, readHalves, whatIsMissing, type BackupCopy } from './backup-copy.js';
-import { readRecord, type RunRecord } from './backup-record.js';
+import { startedOf } from './backup-legs.js';
+import { readRecord, writeRecord, type RunRecord } from './backup-record.js';
 import { insideDestination } from './backup-remove.js';
 import { openStore } from './blobs/store.js';
 import type { Db } from './db.js';
-
-/** When the run began, from the directory's name: `backupRunDir`'s stamp is an ISO instant without `:` and `.`. */
-const startedFromName = (dir: string): Date | undefined => {
-  const m = /^backup-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/.exec(basename(dir));
-  const at = m ? new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : undefined;
-  return at && !Number.isNaN(at.getTime()) ? at : undefined;
-};
 
 /**
  * A row for a copy that does not say what it is: an older release took it, or its record is damaged.
@@ -32,13 +26,13 @@ const startedFromName = (dir: string): Date | undefined => {
  * row — a run that died while copying them leaves the same two names on disk as one that finished.
  */
 const recordFromDisk = async (db: Db, copy: BackupCopy): Promise<RunRecord> => {
-  const started = startedFromName(copy.dir) ?? (await stat(copy.dir)).mtime;
+  const started = startedOf(basename(copy.dir)) ?? (await stat(copy.dir)).mtime;
   const wrong = await whatIsMissing(copy);
   if (wrong) {
     return { source: 'manual', started_at: started, finished_at: started, status: 'failed', error: wrong };
   }
   const halves = await readHalves(copy);
-  const { missing, checked } = await missingBlobs(db, openStore(copy.blobs));
+  const lacks = whatTheCopyLacks(await missingBlobs(db, openStore(copy.blobs)));
   const atLeast = (at: Date): Date => (at > started ? at : started);
   const closed = atLeast(halves.copiedAt);
   return {
@@ -52,7 +46,7 @@ const recordFromDisk = async (db: Db, copy: BackupCopy): Promise<RunRecord> => {
     status: 'ok',
     bytes: halves.bytes,
     blob_count: halves.count,
-    error: missing.length > 0 ? `${missing.length} of ${checked} blobs missing from the copy` : null,
+    error: lacks ?? null,
   };
 };
 
@@ -60,10 +54,10 @@ const recordFromDisk = async (db: Db, copy: BackupCopy): Promise<RunRecord> => {
 const recordOf = async (copy: BackupCopy): Promise<RunRecord | undefined> => {
   const record = await readRecord(copy);
   // Written after the dump and never again: the process went while the blobs were being copied.
-  if (record?.['status'] === 'running') {
-    return { ...record, status: 'failed', finished_at: record['db_done_at'], error: 'interrupted by a restart' };
+  if (record?.status === 'running') {
+    return { ...record, status: 'failed', finished_at: record.db_done_at, error: INTERRUPTED };
   }
-  const wrong = record?.['status'] === 'ok' ? await whatIsMissing(copy) : undefined;
+  const wrong = record?.status === 'ok' ? await whatIsMissing(copy) : undefined;
   return wrong ? { ...record, status: 'failed', error: wrong } : record;
 };
 
@@ -79,49 +73,86 @@ const addRun = async (db: Db, destination: string, record: RunRecord): Promise<v
   );
 };
 
-/**
- * Give every run directory in the backup root its row, and every row the place its copy is in.
- *
- * Matched on the directory's **name**: a path in a restored row may be another host's, or another mount's.
- *
- * `restored` is what allows a row to lose its copy. After a restore the row may well be older than the
- * removal; on an ordinary start a directory that is not there is as likely a volume that is not mounted.
- */
-export const reconcileRuns = async (
-  db: Db,
-  root: string,
-  opts: { restored: boolean; log?: (message: string) => void },
-): Promise<void> => {
-  const { restored, log = console.log } = opts;
-  const here = new Set(
+/** The run directories in the backup root, by name. */
+const runsOnDisk = async (root: string): Promise<Set<string>> =>
+  new Set(
     (await readdir(root, { withFileTypes: true }))
       .filter((e) => e.isDirectory() && insideDestination(root, join(root, e.name)))
       .map((e) => e.name),
   );
-  const rows = await db.query<{ id: string; destination: string; status: string }>(
-    `SELECT id::text AS id, destination, status::text AS status FROM backup_runs WHERE destination IS NOT NULL`,
-  );
 
-  const unrecorded = new Set(here);
+/**
+ * Give every run directory in the backup root its row, and every row the place its copy is in.
+ *
+ * **Only while a restore is unconfirmed.** On any other start the rows are this server's own, and a
+ * directory they do not name is more likely another installation's than a copy that was forgotten.
+ *
+ * Matched on the directory's **name**: a path in a restored row may be another host's, or another mount's.
+ */
+export const reconcileRuns = async (
+  db: Db,
+  root: string,
+  log: (message: string) => void = console.log,
+): Promise<void> => {
+  const here = await runsOnDisk(root);
+  // Indistinguishable from a volume that is not mounted, and what would follow is every row losing its copy.
+  if (here.size === 0) return;
+
+  const rows = await db.query<{ id: string; destination: string }>(
+    `SELECT id::text AS id, destination FROM backup_runs WHERE destination IS NOT NULL`,
+  );
+  const unlisted = new Set(here);
   for (const row of rows) {
     const name = basename(row.destination);
-    unrecorded.delete(name);
-    // A failure keeps its path: it offers no copy to restore from, and without one the list drops it.
-    const destination = here.has(name) ? join(root, name) : restored && row.status === 'ok' ? null : row.destination;
-    if (destination === row.destination) continue;
-    await db.query(`UPDATE backup_runs SET destination = $2 WHERE id = $1`, [row.id, destination]);
+    unlisted.delete(name);
+    // Gone means removed after the restored copy was taken.
+    const destination = here.has(name) ? join(root, name) : null;
+    if (destination !== row.destination) {
+      await db.query(`UPDATE backup_runs SET destination = $2 WHERE id = $1`, [row.id, destination]);
+    }
   }
 
-  for (const name of unrecorded) {
+  for (const name of unlisted) {
     const copy = copyAt(join(root, name));
     try {
-      const record = await recordOf(copy);
-      const own = record !== undefined && (await addRun(db, copy.dir, record).then(() => true, () => false));
-      if (!own) await addRun(db, copy.dir, await recordFromDisk(db, copy));
-      log(`backup history: ${name} was on disk with no record of its run, and is listed again`);
+      log(`backup history: ${name} was taken after the copy restored from; ${await list(db, copy)}`);
     } catch (e) {
       // One directory nobody can read must not keep the others out of the list.
       log(`backup history: ${name} could not be listed: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+};
+
+/** Add the copy's row, from its record if that will do. Says which, because it decides what retention may sweep. */
+const list = async (db: Db, copy: BackupCopy): Promise<string> => {
+  let why = 'it carries no run.json';
+  try {
+    const record = await recordOf(copy);
+    if (record) {
+      await addRun(db, copy.dir, record);
+      return 'listed again as its run.json describes it';
+    }
+  } catch (e) {
+    why = `its run.json cannot be used (${e instanceof Error ? e.message : String(e)})`;
+  }
+  await addRun(db, copy.dir, await recordFromDisk(db, copy));
+  return `${why}, so it is listed as taken by hand`;
+};
+
+/**
+ * Write the record into every copy that lacks one, while the database still knows what it was.
+ *
+ * Copies an older release took have none, and after a restore nothing else could say that the schedule
+ * took them. A copy that has one is left alone: each run keeps its own up to date.
+ */
+export const recordOlderRuns = async (db: Db, root: string): Promise<void> => {
+  const here = await runsOnDisk(root);
+  const rows = await db.query<{ id: string; destination: string }>(
+    `SELECT id::text AS id, destination FROM backup_runs WHERE destination IS NOT NULL AND status <> 'running'`,
+  );
+  for (const { id, destination } of rows) {
+    if (!insideDestination(root, destination) || !here.has(basename(destination))) continue;
+    const there = await stat(copyAt(destination).record).then(() => true, () => false);
+    if (!there) await writeRecord(db, id);
   }
 };

@@ -23,6 +23,7 @@
  */
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { lastDue, readSchedule } from './backup-schedule.js';
 import type { Db } from './db.js';
 import { record, type Actor } from './admin/audit.js';
 import type { RestoreStatus } from '@syncserver/shared';
@@ -136,6 +137,9 @@ export const restoreStatus = async (db: Db, stateFile: string): Promise<RestoreS
 export const confirmRestore = async (db: Db, actor: Actor, stateFile: string): Promise<{ epoch: number }> => {
   const status = await restoreStatus(db, stateFile);
   const next = Math.max(status.dbEpoch, status.fileEpoch ?? 0) + 1;
+  // The schedule counts from now, as one just saved does (D-145): the moment it remembers is the restored
+  // copy's, and the run it would owe within a minute ends by sweeping copies to the restored number.
+  const passed = lastDue(await readSchedule(db), new Date()) ?? null;
 
   // One transaction: the epoch and its audit row commit together, or neither does.
   await db.tx(async (c) => {
@@ -143,6 +147,7 @@ export const confirmRestore = async (db: Db, actor: Actor, stateFile: string): P
       `UPDATE server_meta SET restore_epoch = $1, restored_at = now()`,
       [next],
     );
+    await c.query(`UPDATE backup_schedule SET last_scheduled_for = $1 WHERE only_row`, [passed]);
     await record(c, {
       actor,
       action: 'restore.confirm',
