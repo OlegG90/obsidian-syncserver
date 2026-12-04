@@ -33,7 +33,7 @@ export const ownsVault = async (q: Queryable, userId: string, vaultId: string): 
  * (D-140) rather than a second spelling of it here.
  *
  * Asked per notification rather than remembered from the handshake, because every part of it
- * can change under an open socket — a device is revoked, or opens its first vault — and a
+ * can change under an open socket — a device is revoked, or makes or opens its first vault — and a
  * hint routed by what was true at connect time is a hint sent to a device the API has already
  * stopped answering.
  */

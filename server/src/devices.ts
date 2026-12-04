@@ -40,7 +40,11 @@ export const activeDevices = (db: Db, userId: string): Promise<DeviceRow[]> =>
  * arrives — pairing and recovery choose the vault on the client after registering — and every device
  * registered before the server asked. Called after ownership is checked, so the vault is the account's.
  */
-export const learnDeviceVault = async (db: Pick<Db, 'query'>, deviceId: string, vaultId: string): Promise<void> => {
+export const learnDeviceVault = async (
+  db: { query(sql: string, params: unknown[]): Promise<unknown> },
+  deviceId: string,
+  vaultId: string,
+): Promise<void> => {
   await db.query(
     `UPDATE devices SET vault_id = $2 WHERE id = $1 AND vault_id IS NULL AND revoked_at IS NULL`,
     [deviceId, vaultId],

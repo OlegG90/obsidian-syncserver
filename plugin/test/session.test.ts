@@ -697,6 +697,17 @@ describe('which vault a device binds to (issue #117, issue #116)', () => {
     assert.equal(s.state, 'open');
   });
 
+  it('refuses a vault that was removed while the question was on screen', async () => {
+    // Connecting to it would leave a device bound to nothing and linked to nothing, which no removal can
+    // sign out any more (#520).
+    await assert.rejects(
+      run([labelled(VAULT, 'Work notes'), labelled(OTHER, 'Recipes')], async () => ({ kind: 'use', id: OTHER }), {
+        [`GET /vaults/${OTHER}`]: { status: 404, body: { error: 'not_found' } },
+      }),
+      /removed from the server while it was being chosen/,
+    );
+  });
+
   it('connects nothing when the answer is cancel', async () => {
     // Declining has to leave both sides exactly as they were: this is the branch that used to
     // merge two vaults without asking, so a no that still connected would be worse than never

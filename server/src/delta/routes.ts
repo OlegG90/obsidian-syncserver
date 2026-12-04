@@ -18,7 +18,8 @@ export const registerDeltaRoutes = (app: FastifyInstance, db: Db, cfg: Config): 
       return reply.code(404).send({ error: 'not_found' });
     }
     // Every operation opens its vault here first, so this is where the server learns which one a device
-    // syncs if it did not make it (#364, D-139) — after the ownership check, so it can only ever be the account's own.
+    // syncs, unless making it already said so (#364, D-139) — after the ownership check, so it can only ever
+    // be the account's own.
     await learnDeviceVault(db, req.caller!.deviceId, req.params.vaultId);
     const row = await db.one<{ rootNodeId: string; head: string; keyId: string }>(
       `SELECT root_node_id AS "rootNodeId", head_rev::text AS head, vault_key_id AS "keyId"

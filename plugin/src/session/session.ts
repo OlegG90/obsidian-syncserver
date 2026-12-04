@@ -54,7 +54,7 @@ import { decryptName, encryptName } from '../crypto/scope.js';
 import { newKeypair, openFrom, sealTo } from '../crypto/hpke.js';
 import { open as openSealed, seal } from '../crypto/sealed.js';
 import { newHumanCode, normaliseHumanCode } from '../crypto/human-code.js';
-import { SyncClient, type RefreshOutcome } from '../api/client.js';
+import { ApiError, SyncClient, type RefreshOutcome } from '../api/client.js';
 import { openTreeCache, type TreeCache } from '../engine/tree-cache.js';
 import type { Transport } from '../api/transport.js';
 import { concat, fromBase64, toBase64, toHex, utf8 } from '../crypto/bytes.js';
@@ -319,6 +319,31 @@ export class Session {
   }
 
   /**
+   * Settle which vault this device is for, and tell the server.
+   *
+   * **The vault is opened as it is chosen**, which is how the server learns whose device this is
+   * (D-139). Left to the first sync, a device that had not synced yet belonged to no vault, and removing
+   * its vault did not sign it out (issue #520).
+   *
+   * A vault removed while the question was on screen is not a choice, so that answer refuses it. Any other
+   * failure undoes nothing: the choice stands, and the first sync opens the vault anyway.
+   */
+  private static async chooseVault(
+    client: SyncClient,
+    seed: Uint8Array,
+    purpose: string,
+    ask?: AskVault,
+  ): Promise<string> {
+    const id = await Session.pickVault(client, seed, purpose, ask);
+    await client.openVault(id).catch((e: unknown) => {
+      if (e instanceof ApiError && e.status === 404) {
+        throw new Error('that vault was removed from the server while it was being chosen. Connect again and pick another.');
+      }
+    });
+    return id;
+  }
+
+  /**
    * Which vault this device is for, when the account may hold several (AC-10).
    *
    * **One question with three answers, not two questions.** Issue #117 gave this a yes/no for the
@@ -336,23 +361,7 @@ export class Session {
    * test that does not care about this does. With `ask` supplied the throw is unreachable,
    * because an account with none or many is a question this can now put rather than a
    * sentence it has to compose.
-   *
-   * **The vault is opened as it is chosen**, which is how the server learns whose device this is
-   * (D-139). Left to the first sync, a device that had not synced yet belonged to no vault, and removing
-   * its vault did not sign it out (issue #520). A failure here undoes nothing: the choice stands, and the
-   * first sync opens the vault anyway.
    */
-  private static async chooseVault(
-    client: SyncClient,
-    seed: Uint8Array,
-    purpose: string,
-    ask?: AskVault,
-  ): Promise<string> {
-    const id = await Session.pickVault(client, seed, purpose, ask);
-    await client.openVault(id).catch(() => undefined);
-    return id;
-  }
-
   private static async pickVault(
     client: SyncClient,
     seed: Uint8Array,

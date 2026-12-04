@@ -25,9 +25,9 @@ describe('what removing a vault says it will do', () => {
     }
   });
 
-  it('warns that another device will find it gone', () => {
-    // The consequence the person cannot see from here: a phone still connected to this vault meets an
-    // error rather than a silent resync, and being told that now is what makes the error unsurprising.
-    assert.match(removalWarning(3), /still connected to this vault will find it gone/);
+  it('warns that a device syncing it is signed out', () => {
+    // The consequence the person cannot see from here: a phone that syncs this vault loses its sign-in
+    // with it (D-139), and being told that now is what makes the error unsurprising.
+    assert.match(removalWarning(3), /syncs this vault is signed out/);
   });
 });
