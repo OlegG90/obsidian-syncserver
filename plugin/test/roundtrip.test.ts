@@ -1481,6 +1481,13 @@ describe('a note made after the copy a server is restored from', () => {
     const confirmed = await operator('POST', '/admin/restore/confirm');
     assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
 
+    // The copy that has just proved itself is still one to restore from (#518).
+    const { body: listed } = await operator('GET', '/admin/backups');
+    const copies = listed['backups'] as { id: string; status: string; verifiedAt: string | null }[];
+    const restored = copies.find((b) => b.id === run);
+    assert.equal(restored?.status, 'ok', JSON.stringify(restored));
+    assert.ok(restored?.verifiedAt);
+
     const after = await pass();
     assert.deepEqual(after.removed, [], 'what the copy never held was not deleted by anybody');
     assert.equal(vault.contents(late), 'made and synced after the copy');

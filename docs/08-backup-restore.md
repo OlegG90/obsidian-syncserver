@@ -262,6 +262,9 @@ the state it is actually in.
    precisely when it is needed. The new value is
    `max(state file, restored database) + 1`, where the state file is the copy the server keeps outside
    every dump (D-92) and which therefore still holds the newest epoch the server ever ran with;
+   The dump was taken while its own run was still in progress, so the restored database holds that run as
+   `running`. The restore settles it: the copy just restored from is `ok`, with its figures read from disk
+   and checked like a new one, and can be restored again;
 4. run the integrity check and collect the list of lost blobs;
 5. start the service; clients will resync on their own;
 6. tell the users — not because it is required, but because they will see a long synchronisation and should

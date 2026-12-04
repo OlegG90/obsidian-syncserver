@@ -16,8 +16,9 @@
  * collector sweeps. The window where a copy is half-applied should be the harmless half.
  */
 import { cp } from 'node:fs/promises';
-import { missingBlobs } from './backup.js';
+import { missingBlobs, settleRestoredRun } from './backup.js';
 import { copyAt, whatIsMissing } from './backup-copy.js';
+import { openStore } from './blobs/store.js';
 import type { Db } from './db.js';
 import { restoreArgv, runCommand } from './restore-argv.js';
 import { announceRestore } from './restore.js';
@@ -121,6 +122,12 @@ export const restoreFrom = async (
   } finally {
     await announceRestore(db, deps.stateFile);
   }
+
+  // Bookkeeping about the copy, and the restore has already happened: a failure here is said and not
+  // thrown, or the caller would report a restore that worked as one that did not.
+  await settleRestoredRun(db, dir, openStore(copy.blobs)).catch((e: unknown) => {
+    log(`the row of the copy restored from could not be settled: ${e instanceof Error ? e.message : String(e)}`);
+  });
 
   // The report the decision in docs/08 promised and nothing produced. Asked of the LIVE store now that
   // both halves are back, which is the only moment the question means anything.

@@ -26,6 +26,9 @@
  * the moment the lock is granted, while the timeout stops a backup job inheriting somebody
  * else's stuck session.
  */
+import { stat } from 'node:fs/promises';
+import { basename, resolve } from 'node:path';
+import { blobsIn, copyAt } from './backup-copy.js';
 import type { Db } from './db.js';
 import { holdForBackup, inRefusalWindow } from './interlock.js';
 import { storageKeyFor } from './blobs/store.js';
@@ -275,7 +278,7 @@ export const runBackup = async (
   try {
     const out = await verifyBackup(db, openCopy(destination), run.id);
     if (out.missing.length > 0) {
-      selfCheckError = `${out.missing.length} of ${out.checked} blobs missing from the copy`;
+      selfCheckError = missingFromCopy(out.missing.length, out.checked);
     }
   } catch (e) {
     selfCheckError = `self-check failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -310,6 +313,51 @@ export const settleInterruptedRuns = async (db: Db): Promise<number> => {
   );
   return rows.length;
 };
+
+/**
+ * Settle the run whose copy this database was just restored from (#518).
+ *
+ * The dump is taken while its own run is in progress, so every dump holds its own row as `running`,
+ * and every restore brings it back. Left to `settleInterruptedRuns` it became `failed`: no Restore
+ * button on the one copy known to restore, and a failure on screen on somebody's worst morning.
+ *
+ * Matched on the directory's **name**, because the path in the row may belong to another host; the
+ * path is then replaced by where the copy was found. The figures the dump could not hold come from
+ * the copy on disk, and the window's end from when its halves were written. `GREATEST` because
+ * those are this host's clock and the opening is the database's.
+ *
+ * The copy is then checked as any new one is: a run that really was interrupted can leave a dump
+ * beside half its blobs, and its row has to say so.
+ */
+export const settleRestoredRun = async (db: Db, dir: string, copy: CopyReader): Promise<void> => {
+  const at = copyAt(resolve(dir));
+  const running = await db.query<{ id: string; destination: string | null }>(
+    `SELECT id::text AS id, destination FROM backup_runs WHERE status = 'running'`,
+  );
+  const run = running.find((r) => r.destination !== null && basename(r.destination) === basename(at.dir));
+  if (!run) return;
+
+  const dump = await stat(at.dump);
+  const blobs = await blobsIn(at);
+  await db.query(
+    `UPDATE backup_runs r
+        SET status = 'ok', finished_at = t.closed, db_done_at = t.dumped,
+            blobs_done_at = t.closed, window_closed_at = t.closed,
+            bytes = $4, blob_count = $5, destination = $6
+       FROM (SELECT id, GREATEST(window_opened_at, $2::timestamptz) AS dumped,
+                    GREATEST(window_opened_at, $2::timestamptz, $3::timestamptz) AS closed
+               FROM backup_runs) t
+      WHERE r.id = $1 AND t.id = r.id`,
+    [run.id, dump.mtime, (await stat(at.blobs)).mtime, dump.size + blobs.bytes, blobs.count, at.dir],
+  );
+  const { missing, checked } = await verifyBackup(db, copy, run.id);
+  if (missing.length > 0) {
+    await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [run.id, missingFromCopy(missing.length, checked)]);
+  }
+};
+
+const missingFromCopy = (missing: number, checked: number): string =>
+  `${missing} of ${checked} blobs missing from the copy`;
 
 /**
  * The backups this server **has**, newest first — what the console's list shows.

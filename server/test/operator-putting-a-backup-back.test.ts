@@ -18,13 +18,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { after, before, describe, it } from 'node:test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
 import { restoreArgv } from '../src/restore-argv.js';
+import { listBackups, settleInterruptedRuns } from '../src/backup.js';
 import { copyAt, whatIsMissing } from '../src/backup-copy.js';
 import { claimInstance } from '../src/instance.js';
 import { currentDatabase, otherConnections, restoreFrom } from '../src/restore-run.js';
@@ -303,8 +304,8 @@ describe('the start after a restore', () => {
     return { own, stateFile };
   };
 
-  const copyOf = async (name: string): Promise<string> => {
-    const dir = await aBackup(`copy-of-${name}`);
+  const copyOf = async (name: string, blobs: Record<string, string> = {}): Promise<string> => {
+    const dir = await aBackup(`copy-of-${name}`, blobs);
     await promisify(execFile)('pg_dump', ['--format=custom', '-d', scratchUrl(name), '-f', copyAt(dir).dump]);
     return dir;
   };
@@ -342,6 +343,30 @@ describe('the start after a restore', () => {
     assert.ok(!('kind' in again), `it ran: ${JSON.stringify(again)}`);
     assert.equal((await restoreStatus(next, stateFile)).pending, true);
     await next.close();
+  });
+
+  it('lists the copy it was restored from as a good one, though its dump calls the run unfinished', async () => {
+    const name = 'syncserver_restore_row';
+    const { own, stateFile } = await aServer(name);
+    // The path another host wrote: what is matched is the directory's name.
+    await own.query(
+      `INSERT INTO backup_runs (window_opened_at, destination) VALUES (now(), $1), (now(), '/elsewhere/another-run')`,
+      [`/elsewhere/copy-of-${name}`],
+    );
+    const dir = await copyOf(name, { ['ee'.repeat(32)]: 'twelve bytes' });
+    const out = await putBack(own, dir, stateFile);
+    assert.ok(!('kind' in out), `it ran: ${JSON.stringify(out)}`);
+    assert.equal(await settleInterruptedRuns(own), 1, 'a run that really was interrupted still is');
+
+    const runs = await listBackups(own);
+    const restored = runs.find((r) => r.destination === dir);
+    assert.equal(restored?.status, 'ok', 'so the console offers it again');
+    assert.equal(restored?.error, null);
+    assert.equal(restored?.blobCount, '1');
+    assert.equal(Number(restored?.bytes), (await stat(copyAt(dir).dump)).size + 12);
+    assert.ok(restored?.verifiedAt, 'and it was checked as a new copy is');
+    assert.equal(runs.find((r) => r.destination !== dir)?.status, 'failed');
+    await own.close();
   });
 
   it('halts on a copy whose epoch is higher than any this server has seen', async () => {
