@@ -776,10 +776,10 @@ export class Panels {
    * had no screen at all, so the act `docs/07` describes as a person's decision could only be performed
    * with `curl`.
    *
-   * Beside Disconnect, and behind the same kind of confirmation, because they are the two acts on this
-   * screen that change what other devices see. The confirmation is written in consequences rather than
-   * in mechanism: what happens to the other devices, what happens to shared folders, and what happens
-   * next here.
+   * Under the list of vaults, where removing one is: both empty a vault on the server, and a list of what
+   * each holds is what somebody reads before deciding which copy is right. The confirmation is written in
+   * consequences rather than in mechanism: what happens to the other devices, what happens to shared
+   * folders, and what happens next here.
    *
    * **Shared folders are not swept, and saying so is the point.** A reset removes this vault's own tree
    * and leaves every replica alone (SH-27) — a participant's replica IS their own nodes in their own
@@ -810,7 +810,8 @@ export class Panels {
             new ConfirmModal(
               this.s.app,
               'Replace the server’s copy with this one?',
-              'The server keeps nothing of what it holds for this vault except shared folders. Your other ' +
+              'The server keeps nothing of what it holds for this vault except shared folders. The trash ' +
+                'and the version history outside them go too, and cannot be brought back. Your other ' +
                 'devices keep their files — anything this copy lacks is set aside on those devices rather ' +
                 'than removed. This device then uploads everything, which can take a while.',
               // Everything past the question belongs to the flow: what it says, when the state may be
