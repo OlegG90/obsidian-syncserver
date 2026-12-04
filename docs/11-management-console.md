@@ -275,7 +275,7 @@ not restore; it **prepares and confirms**:
 > console's first screen when signed in is the confirmation.
 >
 > The state file is also what makes the correct new epoch computable at all: it is the only record that
-> survives the restore holding the newest epoch this server ever ran with. `RESTORE_STATE_FILE` names it,
+> survives the restore and is never below the newest epoch this server ever ran with. `RESTORE_STATE_FILE` names it,
 > defaulting to `var/restore.epoch`.
 >
 > Without this guard the failure is silent: revision numbers get reused for different content, clients

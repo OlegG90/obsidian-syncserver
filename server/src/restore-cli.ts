@@ -35,6 +35,7 @@ try {
     blobStorePath: cfg.blobStorePath,
     restoreCommand: cfg.restoreCommand,
     stateFile: cfg.restoreStateFile,
+    backupRoot: cfg.backup.destination,
     store: openStore(cfg.blobStorePath),
   });
 

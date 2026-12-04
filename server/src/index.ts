@@ -88,6 +88,7 @@ if (asked) {
     blobStorePath: cfg.blobStorePath,
     restoreCommand: cfg.restoreCommand,
     stateFile: cfg.restoreStateFile,
+    backupRoot: cfg.backup.destination,
     store: openStore(cfg.blobStorePath),
     ours: [claimed.pid],
   }).catch((e: unknown) => {
@@ -130,7 +131,8 @@ const stopCollector = startCollector(db, collectorStore, cfg);
 const versionLine = await serverVersionLine(db);
 
 // A `running` backup row that survived a restart is a lie: the window it recorded went with
-// the process, so nothing has been refusing writes since. Nothing else will ever settle it —
+// the process, so nothing has been refusing writes since. Nothing else will ever settle it, but
+// for the row of a copy just restored from, which the restore above has settled already —
 // the `finally` that would have belongs to a process that no longer exists — and a row an
 // operator could mistake for a usable copy is the one thing `backup_runs` exists to prevent.
 const interrupted = await settleInterruptedRuns(db);
@@ -198,7 +200,7 @@ const restore = await restoreStatus(db, cfg.restoreStateFile);
 if (restore.pending) {
   console.warn(
     `The database's restore_epoch (${restore.dbEpoch}) is behind this server's state file ` +
-      `(${restore.fileEpoch}). A restore happened and was not confirmed — the server is ` +
+      `(${restore.fileEpoch}). A restore was made, or failed partway, and was not confirmed — the server is ` +
       'answering only the console and the restore endpoints until it is.',
   );
 } else {

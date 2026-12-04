@@ -15,7 +15,7 @@
  * database dump and the blob store.
  *
  * The same state file is what lets the server know a restore happened at all: the restore
- * raises it above both numbers (`announceRestore`), and on every successful start the server
+ * leaves it above the database (`announceRestore`), and on every successful start the server
  * compares the file against the database. If the database is behind, a restore happened and
  * nobody confirmed it. The server then halts — serves
  * nothing but the confirm endpoint — because the alternative is the silent divergence the
@@ -27,7 +27,7 @@ import type { Db } from './db.js';
 import { record, type Actor } from './admin/audit.js';
 import type { RestoreStatus } from '@syncserver/shared';
 
-/** The newest epoch this server ever ran with, from its state file. */
+/** The state file's number: the newest epoch this server ran with, or the mark a restore left above it. */
 export const readFileEpoch = async (stateFile: string): Promise<number | null> => {
   try {
     const n = Number((await readFile(stateFile, 'utf8')).trim());
@@ -54,7 +54,7 @@ export const writeEpochFile = async (stateFile: string, epoch: number): Promise<
 };
 
 /**
- * Leave the mark that makes the next start halt: the file, raised above every epoch in sight.
+ * Leave the mark that makes the next start halt: the file, above the database's epoch.
  *
  * Only a confirmation raises the epoch in the database, so a copy taken since the last one
  * carries the very number the file holds, and comparing the two notices nothing (#517). Being
@@ -65,6 +65,7 @@ export const writeEpochFile = async (stateFile: string, epoch: number): Promise<
  * calling this on both sides of a restore announces one restore, not two. Both sides are needed.
  * Before, because a `pg_restore` that dies halfway must still leave a halted server; after,
  * because a copy from another installation can bring an epoch higher than any this one has seen.
+ * A process killed outright while loading such a copy is what neither side covers.
  *
  * A database with no `server_meta` is a fresh one about to receive its first restore, and it has
  * issued nothing.

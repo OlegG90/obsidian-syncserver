@@ -584,7 +584,7 @@ so a position the vault has not reached was issued by a database that is no long
 restore made around the server, by a `pg_restore` typed by hand or a volume snapshot, and it is the second
 line rather than the first: once new writes carry the head past the old cursor, nothing distinguishes them.
 
-**Both may only increase**, enforced by a trigger. Lowering an epoch makes every stale cursor look current
+**Both epochs may only increase**, enforced by a trigger. Lowering an epoch makes every stale cursor look current
 again, which disables the exact mechanism the epoch exists to provide.
 
 **A device can be stale in both epochs at once, and it is answered only once.** A client offline across both

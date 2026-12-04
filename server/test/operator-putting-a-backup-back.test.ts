@@ -18,7 +18,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { after, before, describe, it } from 'node:test';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, writeFile, rm, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rename, rm, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
@@ -89,6 +89,7 @@ describe('what is not a backup', () => {
 
     const out = await restoreFrom(db, dir, {
       stateFile: join(root, 'restore.epoch'),
+      backupRoot: root,
       blobStorePath: live,
       restoreCommand: ['false'],
       store: { size: async () => undefined },
@@ -119,6 +120,7 @@ describe('refusing to run under a live server', () => {
     const live = join(root, 'live-refused');
     const out = await restoreFrom(db, await aBackup('under-a-server'), {
       stateFile: join(root, 'restore.epoch'),
+      backupRoot: root,
       blobStorePath: live,
       // A command that would fail loudly if it were ever reached.
       restoreCommand: ['false'],
@@ -143,6 +145,7 @@ describe('refusing to run under a live server', () => {
       const { rows } = await claim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       const out = await restoreFrom(db, await aBackup('under-its-own-claim'), {
         stateFile: join(root, 'restore.epoch'),
+        backupRoot: root,
         blobStorePath: join(root, 'live-under-its-own-claim'),
         restoreCommand: ['true'],
         store: { size: async () => 1 },
@@ -163,6 +166,7 @@ describe('the report a restore leaves behind', () => {
     const held = new Set(['aa'.repeat(32)]);
     const out = await restoreFrom(db, dir, {
       stateFile: join(root, 'restore.epoch'),
+      backupRoot: root,
       blobStorePath: join(root, 'live-report'),
       // `true` exits zero and does nothing: this test is about the walk, not about pg_restore.
       restoreCommand: ['true'],
@@ -188,6 +192,7 @@ describe('the report a restore leaves behind', () => {
 
     await restoreFrom(db, dir, {
       stateFile: join(root, 'restore.epoch'),
+      backupRoot: root,
       blobStorePath: live,
       restoreCommand: ['true'],
       store: { size: async () => 1 },
@@ -247,6 +252,7 @@ describe('the arguments pg_restore actually sees', () => {
     const seen = join(root, 'argv-seen');
     const out = await restoreFrom(db, dir, {
       stateFile: join(root, 'restore.epoch'),
+      backupRoot: root,
       blobStorePath: join(root, 'live-argv'),
       restoreCommand: ['sh', '-c', `printf '%s\n' "$@" > ${seen}`, 'sh', '-d'],
       store: { size: async () => 1 },
@@ -267,6 +273,7 @@ describe('the arguments pg_restore actually sees', () => {
     await assert.rejects(
       restoreFrom(db, dir, {
         stateFile: join(root, 'restore.epoch'),
+        backupRoot: root,
         blobStorePath: live,
         restoreCommand: [],
           store: { size: async () => 1 },
@@ -313,6 +320,7 @@ describe('the start after a restore', () => {
   const putBack = (own: Db, dir: string, stateFile: string, restoreCommand = loadConfig().restoreCommand) =>
     restoreFrom(own, dir, {
       stateFile,
+      backupRoot: root,
       blobStorePath: join(root, 'live-scratch'),
       restoreCommand,
       store: { size: async () => 1 },
@@ -369,6 +377,38 @@ describe('the start after a restore', () => {
     await own.close();
   });
 
+  it('does not claim to hold a copy that was brought from somewhere else', async () => {
+    const name = 'syncserver_restore_usb';
+    const { own, stateFile } = await aServer(name);
+    await own.query(`INSERT INTO backup_runs (window_opened_at, destination) VALUES (now(), $1)`, [
+      `/elsewhere/copy-of-${name}`,
+    ]);
+    const dir = await copyOf(name);
+    const usb = join(root, 'usb', `copy-of-${name}`);
+    await mkdir(join(root, 'usb'));
+    await rename(dir, usb);
+    await putBack(own, usb, stateFile);
+
+    assert.equal(await settleInterruptedRuns(own), 0, 'the run is not a failure');
+    assert.deepEqual(await listBackups(own), [], 'and not a copy this server could restore from');
+    await own.close();
+  });
+
+  it('lets a server with no administrator be claimed while it is halted', async () => {
+    // Its first restore failed, so there is nobody who could confirm it yet.
+    const own = await scratch.empty('syncserver_restore_unclaimed');
+    await ensureSchema(own, quiet);
+    const stateFile = join(root, 'unclaimed', 'restore.epoch');
+    await assert.rejects(putBack(own, await aBackup('fails-first'), stateFile, ['false']));
+
+    const app = await buildApp(own, { ...loadConfig(), restoreStateFile: stateFile });
+    const claimed = await app.inject({ method: 'POST', url: '/auth/bootstrap', payload: { password: 'a first password, long enough' } });
+    assert.equal(claimed.statusCode, 201, claimed.body);
+    assert.equal((await app.inject({ method: 'GET', url: '/vaults' })).json().error, 'restore_pending', 'still halted');
+    await app.close();
+    await own.close();
+  });
+
   it('halts on a copy whose epoch is higher than any this server has seen', async () => {
     // A copy moved here from another installation, onto a server that has only just started.
     const elsewhere = await aServer('syncserver_restore_elsewhere');
@@ -394,8 +434,11 @@ describe('the start after a restore', () => {
 
   it('halts on a restore that failed, because it may have stopped halfway', async () => {
     const { own, stateFile } = await aServer('syncserver_restore_failed');
-    await assert.rejects(putBack(own, await aBackup('fails'), stateFile, ['false']));
-    assert.equal((await restoreStatus(own, stateFile)).pending, true);
+    // The command loses what the epoch is read from, so the mark made before it is all there is, and
+    // the reason reported has to be the command's own.
+    const breaks = ['sh', '-c', `psql -q -d '${scratchUrl('syncserver_restore_failed')}' -c 'ALTER TABLE server_meta RENAME COLUMN restore_epoch TO lost'; echo 'out of space' >&2; exit 1`];
+    await assert.rejects(putBack(own, await aBackup('fails'), stateFile, breaks), /out of space/);
+    assert.equal(await readFileEpoch(stateFile), 2, 'above the 1 the database held');
     await own.close();
   });
 

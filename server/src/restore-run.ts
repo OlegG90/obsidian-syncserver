@@ -18,7 +18,6 @@
 import { cp } from 'node:fs/promises';
 import { missingBlobs, settleRestoredRun } from './backup.js';
 import { copyAt, whatIsMissing } from './backup-copy.js';
-import { openStore } from './blobs/store.js';
 import type { Db } from './db.js';
 import { restoreArgv, runCommand } from './restore-argv.js';
 import { announceRestore } from './restore.js';
@@ -84,6 +83,8 @@ export const restoreFrom = async (
     restoreCommand: string[];
     /** Where the epoch that outlives a restore is kept; raising it is what halts the next start. */
     stateFile: string;
+    /** Where this server keeps its own copies, which decides whether the one restored from is among them. */
+    backupRoot: string;
     /** The live store, to ask what the restored database now references and cannot find. */
     store: { size(storageKey: string): Promise<number | undefined> };
     log?: (message: string) => void;
@@ -119,13 +120,17 @@ export const restoreFrom = async (
   await announceRestore(db, deps.stateFile);
   try {
     await runCommand(cmd, args);
-  } finally {
-    await announceRestore(db, deps.stateFile);
+  } catch (e) {
+    // Why `pg_restore` failed is the answer the operator needs, and half a database may not be able to
+    // say its epoch. The mark left above is what halts the server; this one can only raise it.
+    await announceRestore(db, deps.stateFile).catch(() => undefined);
+    throw e;
   }
+  await announceRestore(db, deps.stateFile);
 
   // Bookkeeping about the copy, and the restore has already happened: a failure here is said and not
   // thrown, or the caller would report a restore that worked as one that did not.
-  await settleRestoredRun(db, dir, openStore(copy.blobs)).catch((e: unknown) => {
+  await settleRestoredRun(db, dir, deps.backupRoot).catch((e: unknown) => {
     log(`the row of the copy restored from could not be settled: ${e instanceof Error ? e.message : String(e)}`);
   });
 

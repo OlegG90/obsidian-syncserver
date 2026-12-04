@@ -27,11 +27,11 @@
  * else's stuck session.
  */
 import { stat } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
-import { blobsIn, copyAt } from './backup-copy.js';
+import { basename, join, resolve } from 'node:path';
+import { blobsIn, copyAt, whatIsMissing } from './backup-copy.js';
 import type { Db } from './db.js';
 import { holdForBackup, inRefusalWindow } from './interlock.js';
-import { storageKeyFor } from './blobs/store.js';
+import { openStore, storageKeyFor } from './blobs/store.js';
 import type { BackupRun } from '@syncserver/shared';
 
 /** What each leg reports, so the run can record what it actually produced. */
@@ -274,24 +274,32 @@ export const runBackup = async (
   // "a backup ran" into "a backup ran and you cannot restore from it" — which is the sentence that has
   // to arrive now rather than at restore time.
   if (run.status !== 'ok' || run.id === undefined || !openCopy) return run;
-  let selfCheckError: string | undefined;
-  try {
-    const out = await verifyBackup(db, openCopy(destination), run.id);
-    if (out.missing.length > 0) {
-      selfCheckError = missingFromCopy(out.missing.length, out.checked);
-    }
-  } catch (e) {
-    selfCheckError = `self-check failed: ${e instanceof Error ? e.message : String(e)}`;
-  }
+  const selfCheckError = await selfCheck(db, openCopy(destination), run.id);
   if (!selfCheckError) {
     // "Not checked" and "checked and whole" are different claims, and a log that ran them together
     // would let an unverified copy read as a verified one.
     log(`backup ${run.id} verified whole`);
     return run;
   }
-  await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [run.id, selfCheckError]);
   warn(`backup ${run.id} completed but is NOT restorable: ${selfCheckError}`);
   return { ...run, error: selfCheckError };
+};
+
+/**
+ * Check a run's copy and put what is wrong with it, if anything, on the run's row.
+ *
+ * A check that could not be made is recorded like one that failed: a row with nothing on it reads as
+ * a copy nobody has a doubt about.
+ *
+ * @returns the sentence recorded, or `undefined` for a copy that is whole.
+ */
+const selfCheck = async (db: Db, copy: CopyReader, runId: string): Promise<string | undefined> => {
+  const wrong = await verifyBackup(db, copy, runId).then(
+    (out) => (out.missing.length > 0 ? `${out.missing.length} of ${out.checked} blobs missing from the copy` : undefined),
+    (e: unknown) => `self-check failed: ${e instanceof Error ? e.message : String(e)}`,
+  );
+  if (wrong) await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [runId, wrong]);
+  return wrong;
 };
 
 /**
@@ -321,21 +329,26 @@ export const settleInterruptedRuns = async (db: Db): Promise<number> => {
  * and every restore brings it back. Left to `settleInterruptedRuns` it became `failed`: no Restore
  * button on the one copy known to restore, and a failure on screen on somebody's worst morning.
  *
- * Matched on the directory's **name**, because the path in the row may belong to another host; the
- * path is then replaced by where the copy was found. The figures the dump could not hold come from
+ * Matched on the directory's **name**, because the path in the row may belong to another host. The
+ * path becomes where this server keeps a copy of that name, or nothing when it was restored from
+ * somewhere else: a row naming a copy this server does not hold would be offered for a restore that is
+ * refused, and would stand as the newest copy in place of the one that is here. The figures the dump could not hold come from
  * the copy on disk, and the window's end from when its halves were written. `GREATEST` because
  * those are this host's clock and the opening is the database's.
  *
  * The copy is then checked as any new one is: a run that really was interrupted can leave a dump
  * beside half its blobs, and its row has to say so.
  */
-export const settleRestoredRun = async (db: Db, dir: string, copy: CopyReader): Promise<void> => {
+export const settleRestoredRun = async (db: Db, dir: string, backupRoot: string): Promise<void> => {
   const at = copyAt(resolve(dir));
   const running = await db.query<{ id: string; destination: string | null }>(
     `SELECT id::text AS id, destination FROM backup_runs WHERE status = 'running'`,
   );
   const run = running.find((r) => r.destination !== null && basename(r.destination) === basename(at.dir));
   if (!run) return;
+
+  const kept = copyAt(join(backupRoot, basename(at.dir)));
+  const destination = (await whatIsMissing(kept)) === undefined ? kept.dir : null;
 
   const dump = await stat(at.dump);
   const blobs = await blobsIn(at);
@@ -348,16 +361,10 @@ export const settleRestoredRun = async (db: Db, dir: string, copy: CopyReader): 
                     GREATEST(window_opened_at, $2::timestamptz, $3::timestamptz) AS closed
                FROM backup_runs) t
       WHERE r.id = $1 AND t.id = r.id`,
-    [run.id, dump.mtime, (await stat(at.blobs)).mtime, dump.size + blobs.bytes, blobs.count, at.dir],
+    [run.id, dump.mtime, (await stat(at.blobs)).mtime, dump.size + blobs.bytes, blobs.count, destination],
   );
-  const { missing, checked } = await verifyBackup(db, copy, run.id);
-  if (missing.length > 0) {
-    await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [run.id, missingFromCopy(missing.length, checked)]);
-  }
+  await selfCheck(db, openStore(at.blobs), run.id);
 };
-
-const missingFromCopy = (missing: number, checked: number): string =>
-  `${missing} of ${checked} blobs missing from the copy`;
 
 /**
  * The backups this server **has**, newest first — what the console's list shows.
