@@ -64,3 +64,17 @@ export const readRecord = async (copy: BackupCopy): Promise<RunRecord | undefine
   if (typeof parsed !== 'object' || parsed === null) throw new Error('it does not hold a run');
   return parsed as RunRecord;
 };
+
+/** Every column a record restores: a new one in `backup_runs` belongs here, or a relisted run loses it. */
+const COLUMNS =
+  'started_at, finished_at, window_opened_at, window_closed_at, blobs_done_at, db_done_at, ' +
+  'status, bytes, blob_count, error, verified_at, source';
+
+/** Give a copy its row back. PostgreSQL reads the record, so a damaged one meets its types and the CHECKs. */
+export const addRun = async (db: Db, destination: string, record: RunRecord): Promise<void> => {
+  await db.query(
+    `INSERT INTO backup_runs (${COLUMNS}, destination)
+     SELECT ${COLUMNS}, $2 FROM jsonb_populate_record(NULL::backup_runs, $1::jsonb)`,
+    [JSON.stringify(record), destination],
+  );
+};

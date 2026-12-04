@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { INTERRUPTED, missingBlobs, whatTheCopyLacks } from './backup.js';
 import { copyAt, readHalves, whatIsMissing, type BackupCopy } from './backup-copy.js';
 import { startedOf } from './backup-legs.js';
-import { readRecord, writeRecord, type RunRecord } from './backup-record.js';
+import { addRun, readRecord, writeRecord, type RunRecord } from './backup-record.js';
 import { insideDestination } from './backup-remove.js';
 import { openStore } from './blobs/store.js';
 import type { Db } from './db.js';
@@ -32,7 +32,6 @@ const recordFromDisk = async (db: Db, copy: BackupCopy): Promise<RunRecord> => {
     return { source: 'manual', started_at: started, finished_at: started, status: 'failed', error: wrong };
   }
   const halves = await readHalves(copy);
-  const lacks = whatTheCopyLacks(await missingBlobs(db, openStore(copy.blobs)));
   const atLeast = (at: Date): Date => (at > started ? at : started);
   const closed = atLeast(halves.copiedAt);
   return {
@@ -46,7 +45,7 @@ const recordFromDisk = async (db: Db, copy: BackupCopy): Promise<RunRecord> => {
     status: 'ok',
     bytes: halves.bytes,
     blob_count: halves.count,
-    error: lacks ?? null,
+    error: whatTheCopyLacks(await missingBlobs(db, openStore(copy.blobs))),
   };
 };
 
@@ -59,18 +58,6 @@ const recordOf = async (copy: BackupCopy): Promise<RunRecord | undefined> => {
   }
   const wrong = record?.status === 'ok' ? await whatIsMissing(copy) : undefined;
   return wrong ? { ...record, status: 'failed', error: wrong } : record;
-};
-
-const addRun = async (db: Db, destination: string, record: RunRecord): Promise<void> => {
-  // PostgreSQL reads the record, so its types and the table's CHECKs are what a damaged one meets.
-  await db.query(
-    `INSERT INTO backup_runs (started_at, finished_at, window_opened_at, window_closed_at, blobs_done_at,
-                              db_done_at, status, bytes, blob_count, error, verified_at, source, destination)
-     SELECT started_at, finished_at, window_opened_at, window_closed_at, blobs_done_at,
-            db_done_at, status, bytes, blob_count, error, verified_at, source, $2
-       FROM jsonb_populate_record(NULL::backup_runs, $1::jsonb)`,
-    [JSON.stringify(record), destination],
-  );
 };
 
 /** The run directories in the backup root, by name. */
@@ -146,12 +133,11 @@ const list = async (db: Db, copy: BackupCopy): Promise<string> => {
  * took them. A copy that has one is left alone: each run keeps its own up to date.
  */
 export const recordOlderRuns = async (db: Db, root: string): Promise<void> => {
-  const here = await runsOnDisk(root);
   const rows = await db.query<{ id: string; destination: string }>(
     `SELECT id::text AS id, destination FROM backup_runs WHERE destination IS NOT NULL AND status <> 'running'`,
   );
   for (const { id, destination } of rows) {
-    if (!insideDestination(root, destination) || !here.has(basename(destination))) continue;
+    if (!insideDestination(root, destination)) continue;
     const there = await stat(copyAt(destination).record).then(() => true, () => false);
     if (!there) await writeRecord(db, id);
   }

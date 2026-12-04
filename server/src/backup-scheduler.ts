@@ -110,7 +110,7 @@ export const takeScheduledBackup = async (
     return 'missed';
   }
 
-  const runDir = backupRunDir(now.toISOString().replace(/[:.]/g, '-'));
+  const runDir = backupRunDir(now);
   const runDestination = runDirOf(deps.destination, runDir);
   const out = await runBackup(db, deps.makeLegs(runDir), runDestination, {
     source: 'schedule',

@@ -408,8 +408,8 @@ describe('the start after a restore', () => {
       await mkdir(backups);
       await writeFile(join(live, 'aa', 'aa'.repeat(32)), 'twelve bytes');
       const version = await serverVersionLine(own);
-      const take = async (stamp: string, source: 'manual' | 'schedule' = 'manual', broken = false): Promise<string> => {
-        const runDir = backupRunDir(stamp);
+      const take = async (at: string, source: 'manual' | 'schedule' = 'manual', broken = false): Promise<string> => {
+        const runDir = backupRunDir(new Date(at));
         const dir = runDirOf(backups, runDir);
         const legs = backupLegs(backups, ['pg_dump', '--format=custom', '-d', scratchUrl(name)], live, runDir, version);
         const out = await runBackup(
@@ -440,11 +440,11 @@ describe('the start after a restore', () => {
 
     it('are listed again as they were, and count for the schedule that took them', async () => {
       const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_newer');
-      const first = await take('2026-08-01T02-00-00-000Z', 'schedule');
-      const second = await take('2026-08-02T02-00-00-000Z', 'schedule');
-      const byHand = await take('2026-08-02T09-00-00-000Z');
-      const broken = await take('2026-08-02T10-00-00-000Z', 'manual', true);
-      const last = await take('2026-08-03T02-00-00-000Z', 'schedule');
+      const first = await take('2026-08-01T02:00:00Z', 'schedule');
+      const second = await take('2026-08-02T02:00:00Z', 'schedule');
+      const byHand = await take('2026-08-02T09:00:00Z');
+      const broken = await take('2026-08-02T10:00:00Z', 'manual', true);
+      const last = await take('2026-08-03T02:00:00Z', 'schedule');
       const before = new Map(await Promise.all([second, byHand, broken, last].map(async (d) => [d, await row(d)] as const)));
 
       await restoreAndStart(first);
@@ -473,8 +473,8 @@ describe('the start after a restore', () => {
 
     it('can be restored from in their turn', async () => {
       const { current, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_forward');
-      const older = await take('2026-08-01T02-00-00-000Z');
-      const newer = await take('2026-08-02T02-00-00-000Z', 'schedule');
+      const older = await take('2026-08-01T02:00:00Z');
+      const newer = await take('2026-08-02T02:00:00Z', 'schedule');
       await restoreAndStart(older);
       assert.equal((await row(newer))?.status, 'ok');
       await restoreAndStart(newer);
@@ -486,8 +486,8 @@ describe('the start after a restore', () => {
 
     it('are not called good when the process went while copying them', async () => {
       const { current, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_killed');
-      const first = await take('2026-08-01T02-00-00-000Z');
-      const killed = await take('2026-08-02T02-00-00-000Z', 'schedule');
+      const first = await take('2026-08-01T02:00:00Z');
+      const killed = await take('2026-08-02T02:00:00Z', 'schedule');
       // What the run writes after its dump, and what a kill among the blobs leaves in place.
       const { finished_at: _, window_closed_at: __, blobs_done_at: ___, ...after } = JSON.parse(await readFile(copyAt(killed).record, 'utf8'));
       await writeFile(copyAt(killed).record, JSON.stringify({ ...after, status: 'running' }));
@@ -503,7 +503,7 @@ describe('the start after a restore', () => {
       // The number the restored copy remembers, and the moments passed since it was taken.
       await saveSchedule(current(), { enabled: true, time: '02:00', days: [0, 1, 2, 3, 4, 5, 6], zone: 'UTC', keep: 1 }, new Date('2026-08-01T00:00:00Z'));
       const copies = [];
-      for (const day of ['01', '02', '03']) copies.push(await take(`2026-08-${day}T02-00-00-000Z`, 'schedule'));
+      for (const day of ['01', '02', '03']) copies.push(await take(`2026-08-${day}T02:00:00Z`, 'schedule'));
       await restoreAndStart(copies[0]!);
 
       const deps = { destination: backups, makeLegs: () => assert.fail('a backup was started') };
@@ -517,8 +517,8 @@ describe('the start after a restore', () => {
 
     it('keep who took them when an older release took them and this one has started since', async () => {
       const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_upgraded');
-      const first = await take('2026-08-01T02-00-00-000Z');
-      const older = await take('2026-08-02T02-00-00-000Z', 'schedule');
+      const first = await take('2026-08-01T02:00:00Z');
+      const older = await take('2026-08-02T02:00:00Z', 'schedule');
       await rm(copyAt(older).record);
       await recordOlderRuns(current(), backups);
       await restoreAndStart(first);
@@ -529,10 +529,10 @@ describe('the start after a restore', () => {
 
     it('that carry no record of their own are read from disk, and belong to nobody’s schedule', async () => {
       const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_unrecorded');
-      const first = await take('2026-08-01T02-00-00-000Z');
-      const whole = await take('2026-08-02T02-00-00-000Z', 'schedule');
-      const torn = await take('2026-08-03T02-00-00-000Z', 'schedule');
-      const half = await take('2026-08-04T02-00-00-000Z', 'schedule');
+      const first = await take('2026-08-01T02:00:00Z');
+      const whole = await take('2026-08-02T02:00:00Z', 'schedule');
+      const torn = await take('2026-08-03T02:00:00Z', 'schedule');
+      const half = await take('2026-08-04T02:00:00Z', 'schedule');
       await rm(copyAt(whole).record);
       await writeFile(copyAt(torn).record, '{"status":"ok"');
       await rm(copyAt(half).record);
@@ -558,11 +558,11 @@ describe('the start after a restore', () => {
 
     it('leave the list when the restored history names copies that have since gone, or moved', async () => {
       const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_gone');
-      const gone = await take('2026-08-01T02-00-00-000Z', 'schedule');
-      const moved = await take('2026-08-02T02-00-00-000Z', 'schedule');
+      const gone = await take('2026-08-01T02:00:00Z', 'schedule');
+      const moved = await take('2026-08-02T02:00:00Z', 'schedule');
       // As another host, or a container with another mount, recorded it.
       await current().query(`UPDATE backup_runs SET destination = '/elsewhere/backup-2026-08-02T02-00-00-000Z' WHERE destination = $1`, [moved]);
-      const from = await take('2026-08-03T02-00-00-000Z');
+      const from = await take('2026-08-03T02:00:00Z');
       await rm(gone, { recursive: true });
 
       await restoreAndStart(from);
