@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
@@ -80,6 +80,8 @@ const DATABASE_URL = process.env['DATABASE_URL'] ?? `postgres:///${DB}?host=/var
 // var/tmp is disposable, and db:reset sweeps it. Written out rather than imported — one
 // string is not worth a test-time dependency from this workspace on another's.
 const STORE = path.join(repo, `server/var/tmp/plugin-${process.pid}`);
+/** The state file and the copies too, so a restore here cannot halt whatever else runs from `server/`. */
+const STATE = path.join(repo, `server/var/tmp/plugin-state-${process.pid}`);
 const base = `http://127.0.0.1:${PORT}`;
 
 // The REAL Argon2id parameters, not fast ones. The server enforces a 64 MiB floor (D-62)
@@ -152,12 +154,7 @@ const waitForHealth = async (): Promise<void> => {
   throw new Error(`no healthy answer from ${base} after a minute. The server said:\n${serverOutput || '(nothing)'}`);
 };
 
-before(async () => {
-  assert.ok(
-    existsSync(entry),
-    `${entry} is missing — build the server first (npm run test:live does it for you)`,
-  );
-
+const startServer = async (): Promise<void> => {
   server = spawn(process.execPath, [entry], {
     cwd: path.join(repo, 'server'),
     env: {
@@ -167,6 +164,11 @@ before(async () => {
       DATABASE_URL,
       SERVER_SECRET: 'test-only-secret-for-the-plugin-roundtrip',
       BLOB_STORE_PATH: STORE,
+      RESTORE_STATE_FILE: path.join(STATE, 'restore.epoch'),
+      BACKUP_DESTINATION: path.join(STATE, 'backups'),
+      // The shipped command takes its database from `PGDATABASE`, which the compose file sets and
+      // nothing here does.
+      BACKUP_DB_COMMAND: `pg_dump --format=custom -d ${DATABASE_URL}`,
       // The collector would otherwise take its first pass while the test runs. Nothing here
       // is old enough to sweep, but a background transaction is one more thing to explain
       // when something fails.
@@ -184,11 +186,21 @@ before(async () => {
   }
 
   await waitForHealth();
+};
+
+before(async () => {
+  assert.ok(
+    existsSync(entry),
+    `${entry} is missing — build the server first (npm run test:live does it for you)`,
+  );
+  await mkdir(path.join(STATE, 'backups'), { recursive: true });
+  await startServer();
 });
 
 after(async () => {
   server?.kill('SIGTERM');
   await rm(STORE, { recursive: true, force: true });
+  await rm(STATE, { recursive: true, force: true });
 });
 
 describe('a vault, end to end', () => {
@@ -1385,5 +1397,94 @@ describe('a shared folder whose key this device cannot open, live', () => {
     assert.deepEqual(report.errors, [], JSON.stringify(report.errors));
     assert.deepEqual(report.unreadable, [], 'readable again, with no resync and nothing to repair');
     assert.deepEqual(report.pushed, [], 'and it did not mistake the folder for new work');
+  });
+});
+
+/**
+ * The bad day, with a client in it (#517).
+ *
+ * Every half of this had a test: the server halts when its state file is ahead, and the engine keeps
+ * what a restored server has forgotten. Nothing walked from one to the other, and in between the halt
+ * never happened — so a device synced against a database that had gone backwards, read its own notes
+ * as deleted elsewhere, and removed them from disk.
+ *
+ * Last in the file, because it takes the server down and puts an earlier database under it.
+ */
+describe('a note made after the copy a server is restored from', () => {
+  const early = 'before-the-copy.md';
+  const late = 'after-the-copy.md';
+  let putBack: (() => void) | undefined;
+  after(() => putBack?.());
+
+  it('survives the restore, and goes up again once it is confirmed', async () => {
+    const opened = openAccount(
+      'a passphrase the server never sees',
+      fromBase64(sess.connection.accountSalt),
+      sess.connection.kdfParams,
+      sess.connection.wrappedSeed,
+    );
+    putBack = await onAnotherDevice(opened.seed, 'restored vault');
+    const vaultHere = randomUuid();
+    const kv = vaultKey(opened.seed, vaultHere);
+    await client.createVault(vaultHere, encryptName(kv, 'restoredVault'));
+
+    const vault = new FakeVault();
+    const store = new MemoryStateStore();
+    const pass = async () => {
+      const engine = new SyncEngine(
+        client, vaultHere, scopesOf(await client.openVault(vaultHere), kv), vault, store, 'restored',
+      );
+      const report = await engine.sync();
+      assert.deepEqual(report.errors, [], JSON.stringify(report.errors));
+      return report;
+    };
+
+    const signIn = await fetch(`${base}/auth/console`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ login: 'admin', password: 'the first administrator password' }),
+    });
+    const { access } = (await signIn.json()) as { access: string };
+    const operator = async (method: string, at: string) => {
+      const res = await fetch(`${base}${at}`, { method, headers: { authorization: `Bearer ${access}` } });
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    };
+
+    vault.seed(early, 'in the copy');
+    await pass();
+
+    const started = await operator('POST', '/admin/backups');
+    assert.equal(started.status, 202, JSON.stringify(started.body));
+    const run = started.body['id'] as string;
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const { body } = await operator('GET', '/admin/backups');
+      const row = (body['backups'] as { id: string; status: string; error: string | null }[]).find((b) => b.id === run);
+      if (row?.status === 'ok') break;
+      assert.ok(row?.status === 'running' && Date.now() < deadline, `the copy was not taken: ${JSON.stringify(row)}`);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    vault.seed(late, 'made and synced after the copy');
+    assert.deepEqual((await pass()).pushed.map((p) => p.path), [late]);
+
+    // The button: the server writes the request down, exits, and restores on its way back up.
+    const gone = new Promise((resolve) => server.once('exit', resolve));
+    const asked = await operator('POST', `/admin/backups/${run}/restore`);
+    assert.equal(asked.status, 202, JSON.stringify(asked.body));
+    await gone;
+    await startServer();
+
+    await assert.rejects(pass(), (e: unknown) => e instanceof ApiError && e.status === 503, 'halted until confirmed');
+    assert.equal(vault.contents(late), 'made and synced after the copy', 'a halted server removes nothing');
+
+    const confirmed = await operator('POST', '/admin/restore/confirm');
+    assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+
+    const after = await pass();
+    assert.deepEqual(after.removed, [], 'what the copy never held was not deleted by anybody');
+    assert.equal(vault.contents(late), 'made and synced after the copy');
+    assert.deepEqual(after.pushed.map((p) => p.path), [late], 'and it is back on the server');
+    assert.equal(vault.contents(early), 'in the copy');
   });
 });

@@ -14,9 +14,10 @@
  * — and the state file has to survive the restore, which is why it lives OUTSIDE both the
  * database dump and the blob store.
  *
- * The same state file is what lets the server know a restore happened at all: on every
- * successful start it compares the file against the database, and if the database is
- * behind, a restore happened and nobody confirmed it. The server then halts — serves
+ * The same state file is what lets the server know a restore happened at all: the restore
+ * raises it above both numbers (`announceRestore`), and on every successful start the server
+ * compares the file against the database. If the database is behind, a restore happened and
+ * nobody confirmed it. The server then halts — serves
  * nothing but the confirm endpoint — because the alternative is the silent divergence the
  * epoch exists to prevent.
  */
@@ -50,6 +51,29 @@ const readDbEpoch = async (db: Db): Promise<number> => {
 export const writeEpochFile = async (stateFile: string, epoch: number): Promise<void> => {
   await mkdir(dirname(stateFile), { recursive: true });
   await writeFile(stateFile, String(epoch), 'utf8');
+};
+
+/**
+ * Leave the mark that makes the next start halt: the file, raised above every epoch in sight.
+ *
+ * Only a confirmation raises the epoch in the database, so a copy taken since the last one
+ * carries the very number the file holds, and comparing the two notices nothing (#517). Being
+ * behind has to be arranged by the act that puts the database back, rather than inferred from
+ * how old the copy is.
+ *
+ * **Idempotent while the mark stands**: a file already above the database is left as it is, so
+ * calling this on both sides of a restore announces one restore, not two. Both sides are needed.
+ * Before, because a `pg_restore` that dies halfway must still leave a halted server; after,
+ * because a copy from another installation can bring an epoch higher than any this one has seen.
+ *
+ * A database with no `server_meta` is a fresh one about to receive its first restore, and it has
+ * issued nothing.
+ */
+export const announceRestore = async (db: Db, stateFile: string): Promise<void> => {
+  const there = await db.one<{ name: string | null }>(`SELECT to_regclass('server_meta')::text AS name`);
+  const dbEpoch = there?.name ? await readDbEpoch(db) : 0;
+  const fileEpoch = (await readFileEpoch(stateFile)) ?? 0;
+  if (fileEpoch <= dbEpoch) await writeEpochFile(stateFile, dbEpoch + 1);
 };
 
 /**

@@ -87,6 +87,7 @@ if (asked) {
   const out = await restoreFrom(db, asked.destination, {
     blobStorePath: cfg.blobStorePath,
     restoreCommand: cfg.restoreCommand,
+    stateFile: cfg.restoreStateFile,
     store: openStore(cfg.blobStorePath),
     ours: [claimed.pid],
   }).catch((e: unknown) => {

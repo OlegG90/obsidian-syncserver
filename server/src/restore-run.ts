@@ -20,6 +20,7 @@ import { missingBlobs } from './backup.js';
 import { copyAt, whatIsMissing } from './backup-copy.js';
 import type { Db } from './db.js';
 import { restoreArgv, runCommand } from './restore-argv.js';
+import { announceRestore } from './restore.js';
 
 /** What a restore found, said in the terms an operator acts on. */
 export interface RestoreOutcome {
@@ -80,6 +81,8 @@ export const restoreFrom = async (
   deps: {
     blobStorePath: string;
     restoreCommand: string[];
+    /** Where the epoch that outlives a restore is kept; raising it is what halts the next start. */
+    stateFile: string;
     /** The live store, to ask what the restored database now references and cannot find. */
     store: { size(storageKey: string): Promise<number | undefined> };
     log?: (message: string) => void;
@@ -109,7 +112,15 @@ export const restoreFrom = async (
   await cp(copy.blobs, deps.blobStorePath, { recursive: true, force: true });
 
   log(`restoring the database from ${dump} into ${database}`);
-  await runCommand(cmd, args);
+  // Announced before the first table is dropped, and again whichever way it ended. A failure is
+  // announced too: whether `pg_restore` stopped before or after changing something is not knowable
+  // from here, and a halt nobody needed costs one confirmation, while serving half a restore costs notes.
+  await announceRestore(db, deps.stateFile);
+  try {
+    await runCommand(cmd, args);
+  } finally {
+    await announceRestore(db, deps.stateFile);
+  }
 
   // The report the decision in docs/08 promised and nothing produced. Asked of the LIVE store now that
   // both halves are back, which is the only moment the question means anything.

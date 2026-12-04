@@ -250,7 +250,12 @@ the state it is actually in.
 1. stop the service — never restore under load. **Asking from the console does this**: the button writes
    the request down and the server exits, so the restore runs on the way back up, before a connection is
    opened for serving (D-92). Typing the command with the server stopped is the same step by hand;
-2. restore blobs, then the database;
+2. restore blobs, then the database. **Between the two the restore raises the state file** above both the
+   file and the database (D-96), so the next start finds the database behind it and halts. A copy taken since
+   the last confirmed restore carries the same epoch the file holds, so without this the two would agree and
+   nothing would halt. A `pg_restore` that fails halts the next start as well: whether it had already changed
+   something is not knowable, and a halt nobody needed costs one confirmation. A database replaced **without**
+   this procedure raises nothing — see [15](15-operator-manual.md);
 3. **raise `restore_epoch` above every epoch that has ever been handed out.** Not `+ 1`: the restored
    database brings back an *old* epoch with it, and a blind increment can land on a value clients have
    already seen — cursors from that generation would pass validation and the protection would be off

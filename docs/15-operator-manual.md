@@ -421,13 +421,21 @@ information, not a failure.
 decision rather than a convenience (D-92). And neither one finishes the job: confirming afterwards is
 the act only a person can take responsibility for.
 
-The server keeps the newest epoch it has ever run with in a **state file outside the database**, so a
-restored database is *behind* that file — which is how a restore is detectable at all. The server then
-**halts**: every request but the console and the restore endpoints is answered `restore_pending`.
+The server keeps the newest epoch it has ever run with in a **state file outside the database**, and both
+routes raise it as they restore, so a restored database is *behind* that file — which is how a restore is
+detectable at all. The server then **halts**: every request but the console and the restore endpoints is answered `restore_pending`.
 
 That halt is deliberate. A restored database re-issues revision numbers it has already handed out, and a
 client holding a cursor from that generation would believe it was current. Silent divergence, noticed
 weeks later as missing files.
+
+**A restore that goes around both routes halts nothing by itself**: `pg_restore` typed by hand, a volume
+snapshot rolled back, a database copied from another host. Before starting the server after one, write a
+number above the current one into `restore.epoch` in `STATE_DIR`. A device that syncs before any new write
+is still protected, because its position is ahead of the server's; one that syncs later is not.
+
+A restore that **failed** halts the server too, because it may have stopped halfway. The log says
+`restore FAILED` and why: restore again, from this copy or another, before confirming.
 
 **Console → the restore screen → Confirm the restore.** It raises the epoch above anything ever issued,
 records the act in the audit log, and lifts the halt in the same moment — no restart.

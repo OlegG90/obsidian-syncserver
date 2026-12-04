@@ -14,17 +14,24 @@
  * opens one makes its answer wrong. `tsx --test test/*.test.ts` gives a file a process.
  */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { after, before, describe, it } from 'node:test';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
 import { restoreArgv } from '../src/restore-argv.js';
 import { copyAt, whatIsMissing } from '../src/backup-copy.js';
 import { claimInstance } from '../src/instance.js';
 import { currentDatabase, otherConnections, restoreFrom } from '../src/restore-run.js';
+import { confirmRestore, readFileEpoch, restoreStatus, writeEpochFile } from '../src/restore.js';
+import { ensureSchema } from '../src/schema.js';
+import { claimSeededAdmin, SEEDED_ADMIN_ID } from './support/accounts.js';
+import { scratchDatabases, scratchUrl } from './support/scratch.js';
 
 let db: Db;
 let root: string;
@@ -80,6 +87,7 @@ describe('what is not a backup', () => {
     const live = join(root, 'live-untouched');
 
     const out = await restoreFrom(db, dir, {
+      stateFile: join(root, 'restore.epoch'),
       blobStorePath: live,
       restoreCommand: ['false'],
       store: { size: async () => undefined },
@@ -109,6 +117,7 @@ describe('refusing to run under a live server', () => {
 
     const live = join(root, 'live-refused');
     const out = await restoreFrom(db, await aBackup('under-a-server'), {
+      stateFile: join(root, 'restore.epoch'),
       blobStorePath: live,
       // A command that would fail loudly if it were ever reached.
       restoreCommand: ['false'],
@@ -132,6 +141,7 @@ describe('refusing to run under a live server', () => {
       assert.deepEqual(await claimInstance(claim), { ok: true });
       const { rows } = await claim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       const out = await restoreFrom(db, await aBackup('under-its-own-claim'), {
+        stateFile: join(root, 'restore.epoch'),
         blobStorePath: join(root, 'live-under-its-own-claim'),
         restoreCommand: ['true'],
         store: { size: async () => 1 },
@@ -151,6 +161,7 @@ describe('the report a restore leaves behind', () => {
     const dir = await aBackup('with-a-report');
     const held = new Set(['aa'.repeat(32)]);
     const out = await restoreFrom(db, dir, {
+      stateFile: join(root, 'restore.epoch'),
       blobStorePath: join(root, 'live-report'),
       // `true` exits zero and does nothing: this test is about the walk, not about pg_restore.
       restoreCommand: ['true'],
@@ -175,6 +186,7 @@ describe('the report a restore leaves behind', () => {
     await writeFile(join(live, 'cc', 'cc'.repeat(32)), 'was already here');
 
     await restoreFrom(db, dir, {
+      stateFile: join(root, 'restore.epoch'),
       blobStorePath: live,
       restoreCommand: ['true'],
       store: { size: async () => 1 },
@@ -233,6 +245,7 @@ describe('the arguments pg_restore actually sees', () => {
     const dir = await aBackup('argv');
     const seen = join(root, 'argv-seen');
     const out = await restoreFrom(db, dir, {
+      stateFile: join(root, 'restore.epoch'),
       blobStorePath: join(root, 'live-argv'),
       restoreCommand: ['sh', '-c', `printf '%s\n' "$@" > ${seen}`, 'sh', '-d'],
       store: { size: async () => 1 },
@@ -252,6 +265,7 @@ describe('the arguments pg_restore actually sees', () => {
     const live = join(root, 'live-unconfigured');
     await assert.rejects(
       restoreFrom(db, dir, {
+        stateFile: join(root, 'restore.epoch'),
         blobStorePath: live,
         restoreCommand: [],
           store: { size: async () => 1 },
@@ -259,5 +273,112 @@ describe('the arguments pg_restore actually sees', () => {
       }),
     );
     assert.equal(existsSync(live), false, 'nothing was copied');
+  });
+});
+
+/**
+ * From a copy, through a restore, to a start — the sequence no test walked (#517).
+ *
+ * The halt's own suite writes a higher number into the state file and checks what follows, which is
+ * the half that always worked. What was broken is that nothing in a restore ever wrote it. So these
+ * go through a real `pg_dump` and a real `pg_restore`, into a database of their own.
+ */
+describe('the start after a restore', () => {
+  let scratch: ReturnType<typeof scratchDatabases>;
+  before(() => {
+    scratch = scratchDatabases();
+  });
+  after(() => scratch.drop());
+
+  const quiet = { log: () => undefined };
+
+  /** A server's database and state file, as they stand after its first start. */
+  const aServer = async (name: string): Promise<{ own: Db; stateFile: string }> => {
+    const own = await scratch.empty(name);
+    await ensureSchema(own, quiet);
+    // Claimed, or every answer is `bootstrap_pending` and says nothing about a restore.
+    await claimSeededAdmin(own);
+    const stateFile = join(root, name, 'restore.epoch');
+    await writeEpochFile(stateFile, (await restoreStatus(own, stateFile)).dbEpoch);
+    return { own, stateFile };
+  };
+
+  const copyOf = async (name: string): Promise<string> => {
+    const dir = await aBackup(`copy-of-${name}`);
+    await promisify(execFile)('pg_dump', ['--format=custom', '-d', scratchUrl(name), '-f', copyAt(dir).dump]);
+    return dir;
+  };
+
+  const putBack = (own: Db, dir: string, stateFile: string, restoreCommand = loadConfig().restoreCommand) =>
+    restoreFrom(own, dir, {
+      stateFile,
+      blobStorePath: join(root, 'live-scratch'),
+      restoreCommand,
+      store: { size: async () => 1 },
+      ...quiet,
+    });
+
+  it('halts on a copy from the current epoch, and works again once it is confirmed', async () => {
+    const { own, stateFile } = await aServer('syncserver_restore_current');
+    const out = await putBack(own, await copyOf('syncserver_restore_current'), stateFile);
+    assert.ok(!('kind' in out), `it ran: ${JSON.stringify(out)}`);
+
+    const app = await buildApp(own, { ...loadConfig(), restoreStateFile: stateFile });
+    const halted = await app.inject({ method: 'GET', url: '/vaults' });
+    assert.equal(halted.statusCode, 503, 'the server starts halted');
+    assert.equal(halted.json().error, 'restore_pending');
+
+    const { epoch } = await confirmRestore(own, { id: SEEDED_ADMIN_ID, login: 'admin' }, stateFile);
+    assert.ok(epoch > 1, 'above the epoch every cursor issued so far carries');
+    assert.notEqual((await app.inject({ method: 'GET', url: '/vaults' })).json().error, 'restore_pending');
+    await app.close();
+    await own.close();
+
+    // And the next one is noticed as well: a confirmation puts the two numbers level again, which is
+    // the state every restore starts from. A pool of its own, as the next process would have: the
+    // restore counts what the served one left open as a server still running.
+    const next = connect(scratchUrl('syncserver_restore_current'));
+    const again = await putBack(next, await copyOf('syncserver_restore_current'), stateFile);
+    assert.ok(!('kind' in again), `it ran: ${JSON.stringify(again)}`);
+    assert.equal((await restoreStatus(next, stateFile)).pending, true);
+    await next.close();
+  });
+
+  it('halts on a copy whose epoch is higher than any this server has seen', async () => {
+    // A copy moved here from another installation, onto a server that has only just started.
+    const elsewhere = await aServer('syncserver_restore_elsewhere');
+    await elsewhere.own.query('UPDATE server_meta SET restore_epoch = 7');
+    const dir = await copyOf('syncserver_restore_elsewhere');
+    await elsewhere.own.close();
+
+    const { own, stateFile } = await aServer('syncserver_restore_here');
+    await putBack(own, dir, stateFile);
+    assert.deepEqual(await restoreStatus(own, stateFile), { dbEpoch: 7, fileEpoch: 8, pending: true });
+    await own.close();
+  });
+
+  it('halts on a restore into a database that holds nothing yet', async () => {
+    await (await aServer('syncserver_restore_source')).own.close();
+    const dir = await copyOf('syncserver_restore_source');
+    const own = await scratch.empty('syncserver_restore_empty');
+    const stateFile = join(root, 'empty', 'restore.epoch');
+    await putBack(own, dir, stateFile);
+    assert.equal((await restoreStatus(own, stateFile)).pending, true);
+    await own.close();
+  });
+
+  it('halts on a restore that failed, because it may have stopped halfway', async () => {
+    const { own, stateFile } = await aServer('syncserver_restore_failed');
+    await assert.rejects(putBack(own, await aBackup('fails'), stateFile, ['false']));
+    assert.equal((await restoreStatus(own, stateFile)).pending, true);
+    await own.close();
+  });
+
+  it('leaves a server alone when the restore was refused', async () => {
+    const { own, stateFile } = await aServer('syncserver_restore_refused');
+    const out = await putBack(own, join(root, 'no-such-copy'), stateFile);
+    assert.equal('kind' in out && out.kind, 'not_a_backup');
+    assert.equal(await readFileEpoch(stateFile), 1, 'nothing was touched, so there is nothing to confirm');
+    await own.close();
   });
 });
