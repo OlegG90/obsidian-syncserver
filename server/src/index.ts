@@ -4,6 +4,7 @@ import { assertPgDumpMatches, legsFor, pgDumpVersion, serverVersionLine } from '
 import { hasActiveAdministrator } from './bootstrap.js';
 import { startBackupSchedule } from './backup-scheduler.js';
 import { copyAt } from './backup-copy.js';
+import { reconcileRuns } from './backup-reconcile.js';
 import { startCollector } from './collector.js';
 import { openStore } from './blobs/store.js';
 import { loadConfig } from './config.js';
@@ -11,7 +12,7 @@ import { connect } from './db.js';
 import { openEventsHub } from './events.js';
 import { clearRestoreRequest, readRestoreRequest } from './restore-request.js';
 import { restoreFrom } from './restore-run.js';
-import { restoreStatus, writeEpochFile } from './restore.js';
+import { restoreHalted, restoreStatus, writeEpochFile } from './restore.js';
 import { ensureSchema, SchemaRefusal } from './schema.js';
 import { assertWritable } from './writable.js';
 import { claimInstance, onClaimLost } from './instance.js';
@@ -142,6 +143,13 @@ if (interrupted > 0) {
       'been recorded as failed. Whatever they produced is not a copy to restore from.',
   );
 }
+
+// The copies on disk that the history does not know, which a restore leaves behind (D-145). Before the
+// schedule starts, because retention counts rows. Never a reason not to start: what it could not list is
+// still on disk, and the next start asks again.
+await reconcileRuns(db, cfg.backup.destination, { restored: restoreHalted() }).catch((e: unknown) => {
+  console.warn(`the backup history could not be compared with the directory: ${e instanceof Error ? e.message : String(e)}`);
+});
 
 // A backup whose dump cannot read this server's PostgreSQL is a backup that cannot be taken
 // — checked at startup (docs/10) so the operator learns it here, at boot, rather than the

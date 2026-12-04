@@ -1,8 +1,8 @@
 /**
  * Where the two halves of a backup copy live, said once.
  *
- * A copy is a directory holding `database.dump` beside `blobs/`. The writer spelled that layout, and
- * then **every reader spelled it again** — the restore, the console's verify, and more besides, each
+ * A copy is a directory holding `database.dump` beside `blobs/`, with `run.json` saying which run took
+ * it (D-145). The writer spelled that layout, and then **every reader spelled it again** — the restore, the console's verify, and more besides, each
  * with its own `join(dir, 'blobs')`. Several spellings of one fact, across several files.
  *
  * That is the shape which already cost this project a shipped defect. `restore-argv.ts` exists because
@@ -24,6 +24,8 @@ export interface BackupCopy {
   dump: string;
   /** The blob store as it stood inside the same refusal window (D-114). */
   blobs: string;
+  /** What the run was, in its own words (`backup-record.ts`): absent in a copy an older release took. */
+  record: string;
 }
 
 /** The copy in this directory — the value every reader and the writer share. */
@@ -31,6 +33,7 @@ export const copyAt = (dir: string): BackupCopy => ({
   dir,
   dump: join(dir, 'database.dump'),
   blobs: join(dir, 'blobs'),
+  record: join(dir, 'run.json'),
 });
 
 /** How much a copy's blob half holds: what its run records, and what a restore reads back. */
@@ -50,6 +53,26 @@ export const blobsIn = async (copy: BackupCopy): Promise<{ bytes: number; count:
   };
   await walk(copy.blobs);
   return { bytes, count };
+};
+
+/**
+ * What the two halves say about the run that wrote them: how much, and when each was finished.
+ *
+ * `mtime` on both sides: it rounds where `mtimeMs` does not, and a window closing a millisecond before
+ * its own dump is one the schema refuses.
+ */
+export const readHalves = async (
+  copy: BackupCopy,
+): Promise<{ bytes: number; count: number; dumpedAt: Date; copiedAt: Date }> => {
+  const dump = await stat(copy.dump);
+  const blobs = await blobsIn(copy);
+  const copied = (await stat(copy.blobs)).mtime;
+  return {
+    bytes: dump.size + blobs.bytes,
+    count: blobs.count,
+    dumpedAt: dump.mtime,
+    copiedAt: copied > dump.mtime ? copied : dump.mtime,
+  };
 };
 
 /**

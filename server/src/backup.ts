@@ -26,9 +26,9 @@
  * the moment the lock is granted, while the timeout stops a backup job inheriting somebody
  * else's stuck session.
  */
-import { stat } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { blobsIn, copyAt, whatIsMissing } from './backup-copy.js';
+import { copyAt, readHalves, whatIsMissing } from './backup-copy.js';
+import { writeRecord } from './backup-record.js';
 import type { Db } from './db.js';
 import { holdForBackup, inRefusalWindow } from './interlock.js';
 import { openStore, storageKeyFor } from './blobs/store.js';
@@ -222,6 +222,8 @@ export const runBackup = async (
       // produces a copy which restores without complaint and is missing files.
       const dumped = await legs.dumpDatabase();
       await db.query(`UPDATE backup_runs SET db_done_at = now() WHERE id = $1`, [id]);
+      // Before the blobs, so a process that dies among them leaves a copy that says it is unfinished.
+      await writeRecord(db, id, warn);
 
       const blobs = await legs.copyBlobs();
       await db.query(`UPDATE backup_runs SET blobs_done_at = now() WHERE id = $1`, [id]);
@@ -237,6 +239,7 @@ export const runBackup = async (
           WHERE id = $1`,
         [id, dumped.bytes + blobs.bytes, blobs.count],
       );
+      await writeRecord(db, id, warn);
       log(
         `backup ${id} ok in ${Date.now() - openedAt}ms: ${blobs.count} blobs, ` +
           `${dumped.bytes + blobs.bytes} bytes, writes accepted again`,
@@ -257,6 +260,7 @@ export const runBackup = async (
           WHERE id = $1`,
         [id, message],
       );
+      await writeRecord(db, id, warn);
       return { id, status: 'failed' as const, error: message };
     } finally {
       await release();
@@ -298,7 +302,10 @@ const selfCheck = async (db: Db, copy: CopyReader, runId: string): Promise<strin
     (out) => (out.missing.length > 0 ? `${out.missing.length} of ${out.checked} blobs missing from the copy` : undefined),
     (e: unknown) => `self-check failed: ${e instanceof Error ? e.message : String(e)}`,
   );
-  if (wrong) await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [runId, wrong]);
+  if (wrong) {
+    await db.query(`UPDATE backup_runs SET error = $2 WHERE id = $1`, [runId, wrong]);
+    await writeRecord(db, runId);
+  }
   return wrong;
 };
 
@@ -350,12 +357,7 @@ export const settleRestoredRun = async (db: Db, dir: string, backupRoot: string)
   const kept = copyAt(join(backupRoot, basename(at.dir)));
   const destination = (await whatIsMissing(kept)) === undefined ? kept.dir : null;
 
-  const dump = await stat(at.dump);
-  const blobs = await blobsIn(at);
-  // `mtime` on both sides: it rounds where `mtimeMs` does not, and a window closing a millisecond before
-  // its own dump is one the schema refuses.
-  const copied = (await stat(at.blobs)).mtime;
-  const closed = copied > dump.mtime ? copied : dump.mtime;
+  const halves = await readHalves(at);
   await db.query(
     `UPDATE backup_runs
         SET status = 'ok', bytes = $4, blob_count = $5, destination = $6,
@@ -364,7 +366,7 @@ export const settleRestoredRun = async (db: Db, dir: string, backupRoot: string)
             window_closed_at = GREATEST(window_opened_at, $3::timestamptz),
             finished_at      = GREATEST(window_opened_at, $3::timestamptz)
       WHERE id = $1`,
-    [run.id, dump.mtime, closed, dump.size + blobs.bytes, blobs.count, destination],
+    [run.id, halves.dumpedAt, halves.copiedAt, halves.bytes, halves.count, destination],
   );
   await selfCheck(db, openStore(at.blobs), run.id);
 };
@@ -455,6 +457,7 @@ export const verifyBackup = async (
   // back to the caller, which is where the console gets its sentence from.
   if (missing.length === 0) {
     await db.query(`UPDATE backup_runs SET verified_at = now() WHERE id = $1`, [runId]);
+    await writeRecord(db, runId);
   }
   return { missing, checked };
 };

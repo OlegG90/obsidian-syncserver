@@ -438,6 +438,10 @@ A restore that **failed** halts the server too, because it may have stopped half
 the command's own output, says why. Confirm and restore again from **Backups**, or run the command again
 without confirming. Confirming first is safe: devices resync and remove nothing.
 
+**The copies taken after the one you restored are still in the list**, and can be restored or removed. One
+taken by a release that did not yet write `run.json` beside the copy comes back as taken by hand, so the
+schedule's number does not remove it: remove those yourself ([08](08-backup-restore.md), D-145).
+
 **Console → the restore screen → Confirm the restore.** It raises the epoch above anything ever issued,
 records the act in the audit log, and lifts the halt in the same moment — no restart.
 

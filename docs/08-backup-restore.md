@@ -187,6 +187,34 @@ is refused, because it is what a restore would use and what the verification rea
 leave itself without a backup is worth more than one that does exactly as it is told. A run still in
 progress is refused, and a copy already gone is not an error.
 
+## The history and the directory
+
+`backup_runs` is inside the database a restore replaces, so a restore brings back the history as it stood
+when the copy was taken. The copies taken since are still in the backup directory, and nothing in the
+database names them. **Each copy therefore carries its own run, and every start makes the history agree with
+the directory** (D-145):
+
+- **`run.json` in the run directory holds the run's row** — timings, who asked (`source`), sizes, outcome,
+  verification. It is written once the dump is done, again when the run settles or fails, and again when a
+  check says something new. A copy without it restores just as well; failing to write it is a warning, not
+  a failed backup.
+- **A run directory no row names is given a row**, from its `run.json`. It is then a copy like any other: it
+  can be restored or removed, and retention counts it if the schedule took it. One whose `run.json` still
+  says `running` was interrupted among its blobs, and is listed as failed.
+- **A copy without a readable `run.json`** — an older release took it — is read from disk: the start from the
+  directory's name, the rest from the files. Its `source` is `manual`, so **retention never removes it**: the
+  server cannot tell that the schedule took it, and only a person may remove what it cannot tell. It is not
+  marked verified; blobs the database references and the copy lacks are put on its row as an error. A
+  directory missing either half is listed as failed, so that what it occupies can be seen and removed.
+- **Rows and directories are matched by the directory's name**, and the row takes the path this server sees:
+  another host, or another mount, wrote a different one.
+- **After a restore, a good run whose directory is not there loses its destination**: it was removed after
+  the restored copy was taken. Only then. On an ordinary start a missing directory may be a volume that is
+  not mounted, and the row stays.
+
+It runs after the migrations, because a restored database may carry an older schema, and before the schedule
+starts, because retention counts rows.
+
 ## What backups do not replace
 
 - **Version history is not a backup.** It lives in the same database: corruption or a mistaken `DROP`
@@ -258,7 +286,8 @@ the state it is actually in.
    this procedure raises nothing — see [15](15-operator-manual.md).
    The dump was taken while its own run was still in progress, so the restored database holds that run as
    `running`. The restore settles it: the copy just restored from is `ok`, with its figures read from disk
-   and checked like a new one, and can be restored again;
+   and checked like a new one, and can be restored again. Copies taken after it are put back into the history
+   at the next start (above);
 3. **raise `restore_epoch` above every epoch that has ever been handed out.** Not `+ 1`: the restored
    database brings back an *old* epoch with it, and a blind increment can land on a value clients have
    already seen — cursors from that generation would pass validation and the protection would be off
