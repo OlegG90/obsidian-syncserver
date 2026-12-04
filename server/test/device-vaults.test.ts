@@ -1,7 +1,7 @@
 /**
  * A device is a vault connected on a machine (#364, D-139, revising AC-13).
  *
- * The server learns which vault a device syncs the first time the device opens one, never moves it
+ * The server learns which vault a device syncs the first time the device makes or opens one, never moves it
  * afterwards, and revokes the devices of a vault when the vault is removed. Needs the development
  * database: `npm run db:reset` first.
  *
@@ -58,12 +58,14 @@ after(async () => {
 });
 
 describe('the vault a device syncs', () => {
-  it('is learned the first time the device opens a vault, and listed with it', async () => {
+  it('is learned the first time the device makes or opens a vault, and listed with it', async () => {
     const user = await anAccount();
-    const laptop = await aDevice(user, 'laptop');
-    const notes = await aVault(laptop.auth);
-    assert.equal(await vaultOf(laptop.id), null, 'creating a vault is not syncing it');
+    const desktop = await aDevice(user, 'desktop');
+    const notes = await aVault(desktop.auth);
+    assert.equal(await vaultOf(desktop.id), notes, 'making a vault is choosing it');
 
+    const laptop = await aDevice(user, 'laptop');
+    assert.equal(await vaultOf(laptop.id), null, 'a device that has chosen nothing belongs to none');
     assert.equal((await app.inject({ method: 'GET', url: `/vaults/${notes}`, headers: laptop.auth })).statusCode, 200);
     assert.equal(await vaultOf(laptop.id), notes);
 
@@ -113,6 +115,22 @@ describe('removing a vault', () => {
     const byId = new Map(rows.map((r) => [r.id, r]));
     assert.deepEqual(byId.get(phone.id), { id: phone.id, revoked: true, vault: null }, 'revoked, and its link cleared');
     assert.deepEqual(byId.get(laptop.id), { id: laptop.id, revoked: false, vault: kept }, 'a device of another vault is untouched');
+  });
+});
+
+describe('removing a vault whose device never synced', () => {
+  it('revokes the device that made it', async () => {
+    const user = await anAccount();
+    const unsynced = await aDevice(user, 'unsynced');
+    const doomed = await aVault(unsynced.auth);
+    const other = await aDevice(user, 'other');
+
+    const out = await app.inject({
+      method: 'DELETE', url: `/vaults/${doomed}`, headers: other.auth, payload: { auth_secret: TEST_AUTH_SECRET },
+    });
+    assert.equal(out.json().revoked, 1, out.body);
+    assert.equal((await app.inject({ method: 'GET', url: '/vaults', headers: unsynced.auth })).statusCode, 401, 'signed out');
+    assert.equal((await app.inject({ method: 'GET', url: '/vaults', headers: other.auth })).statusCode, 200);
   });
 });
 

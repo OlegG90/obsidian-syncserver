@@ -23,7 +23,7 @@ export const registerVaultRoutes = (app: FastifyInstance, db: Db): void => {
     if (!req.body?.name_enc) return reply.code(400).send({ error: 'name_enc_required' });
 
     // `id!`: the test above is the check, and a regex is not one the compiler can see.
-    const out = await createVault(db, req.caller!.userId, { id: req.body.id!, nameEnc: req.body.name_enc });
+    const out = await createVault(db, req.caller!, { id: req.body.id!, nameEnc: req.body.name_enc });
     if ('kind' in out) return refuse(reply, out);
     return reply.code(201).send({ id: out.id, root_node_id: out.rootNodeId });
   });

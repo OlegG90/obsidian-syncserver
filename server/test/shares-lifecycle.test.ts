@@ -41,6 +41,7 @@ import {
   w,
   type ReplicaRow,
 } from './support/shares.js';
+import { aDevice, deviceToken } from './support/accounts.js';
 import { FINALIZE_BODY_LIMIT } from '../src/shares/routes.js';
 
 before(() => openWorld('shares-lifecycle'));
@@ -987,7 +988,11 @@ describe('accepting an invitation', () => {
   it('refuses while the share is not active', async () => {
     const folder = await createNode('folder', `inactive-${randomUUID()}`);
     const shareId = (await openShare(folder)).json().share_id;
-    const r = await join(shareId);
+    // Nobody can be invited before activation, so to a device with a vault this share does not exist
+    // (D-140). One that has not chosen its vault yet gets past that and is told why.
+    assert.equal((await join(shareId)).statusCode, 404);
+    const unplaced = deviceToken(w.app, w.strangerId, await aDevice(w.db, w.strangerId));
+    const r = await join(shareId, undefined, unplaced);
 
     assert.equal(r.statusCode, 409, r.body);
     assert.equal(r.json().error, 'share_not_active');

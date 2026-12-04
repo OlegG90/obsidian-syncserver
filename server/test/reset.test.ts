@@ -26,8 +26,14 @@ let userId: string;
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const auth = () => ({ authorization: `Bearer ${access}` });
 
+/** A device that has chosen no vault yet, and so reaches whichever it makes next (D-139). */
+const onAFreshDevice = async (): Promise<void> => {
+  access = deviceToken(app, userId, await aDevice(db, userId));
+};
+
 /** A fresh vault each time: a reset is destructive, so tests must not share one. */
 const freshVault = async () => {
+  await onAFreshDevice();
   const id = randomUUID();
   const r = await app.inject({
     method: 'POST', url: '/vaults', headers: auth(),
@@ -93,8 +99,7 @@ before(async () => {
              '{"v":19,"m":65536,"t":3,"p":1}', '\\x01', '\\x02', 'kv', '\\x03', 'rh', '\\x04', 104857600)`,
     [userId, `reset-${process.pid}`],
   );
-  const deviceId = await aDevice(db, userId);
-  access = deviceToken(app, userId, deviceId);
+  await onAFreshDevice();
 });
 
 after(async () => {
@@ -187,6 +192,7 @@ describe('reset', () => {
     const before_ = (await app.inject({ method: 'GET', url: '/usage', headers: auth() })).json().used;
     const gone = await app.inject({ method: 'DELETE', url: `/vaults/${v.vaultId}`, headers: auth(), payload: { auth_secret: TEST_AUTH_SECRET } });
     assert.equal(gone.statusCode, 200, gone.body);
+    await onAFreshDevice(); // the one that made the vault was signed out with it
     const after_ = (await app.inject({ method: 'GET', url: '/usage', headers: auth() })).json().used;
 
     assert.ok(after_ < before_, 'the accounting is right when the transaction commits');

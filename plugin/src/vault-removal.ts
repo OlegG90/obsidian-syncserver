@@ -23,7 +23,7 @@ export const removalWarning = (nodes: number): string => {
       : `${nodes} item${nodes === 1 ? '' : 's'} on the server go with it, along with their history.`;
   return (
     `${held} Nothing on any device is deleted: this removes the server's copy, not anybody's files. ` +
-    'A device still connected to this vault will find it gone and say so the next time it syncs.'
+    'A device that syncs this vault is signed out, and its next sync will say so.'
   );
 };
 

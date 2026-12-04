@@ -672,6 +672,42 @@ describe('which vault a device binds to (issue #117, issue #116)', () => {
     assert.equal(s.connection.vaultId, OTHER);
   });
 
+  it('opens the vault as it is chosen, so the server knows whose device this is before any sync', async () => {
+    // Removing a vault signs out the devices the server has linked to it, and opening is what links one
+    // that did not make its vault (#520). The reply is not needed: these answers hold none for it, and
+    // connecting works all the same.
+    const transport = fakeTransport(answers([labelled(VAULT, 'Work notes'), labelled(OTHER, 'Recipes')]));
+    const opened: string[] = [];
+    const s = await Session.recover(
+      {
+        serverUrl: 'http://x.test', login: 'alice', passphrase: PHRASE,
+        askVault: async () => ({ kind: 'use', id: OTHER }),
+      },
+      {
+        derivation: realDerivationForTests,
+        transport: (req) => {
+          const { pathname } = new URL(req.url);
+          if (req.method === 'GET' && pathname.startsWith('/vaults/')) opened.push(pathname);
+          return transport(req);
+        },
+      },
+    );
+
+    assert.deepEqual(opened, [`/vaults/${OTHER}`], 'the one chosen, and no other');
+    assert.equal(s.state, 'open');
+  });
+
+  it('refuses a vault that was removed while the question was on screen', async () => {
+    // Connecting to it would leave a device bound to nothing and linked to nothing, which no removal can
+    // sign out any more (#520).
+    await assert.rejects(
+      run([labelled(VAULT, 'Work notes'), labelled(OTHER, 'Recipes')], async () => ({ kind: 'use', id: OTHER }), {
+        [`GET /vaults/${OTHER}`]: { status: 404, body: { error: 'not_found' } },
+      }),
+      /removed from the server while it was being chosen/,
+    );
+  });
+
   it('connects nothing when the answer is cancel', async () => {
     // Declining has to leave both sides exactly as they were: this is the branch that used to
     // merge two vaults without asking, so a no that still connected would be worse than never

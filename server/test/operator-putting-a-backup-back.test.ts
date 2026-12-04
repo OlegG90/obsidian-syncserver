@@ -15,6 +15,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rename, rm, readFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -311,8 +312,17 @@ describe('the start after a restore', () => {
     return dir;
   };
 
-  const putBack = (own: Db, dir: string, stateFile: string, restoreCommand = loadConfig().restoreCommand) =>
-    restoreFrom(own, dir, {
+  /**
+   * A closed pool and a finished `pg_dump` leave a backend PostgreSQL has not reaped yet, and the restore
+   * counts it as a server still running. Bounded, so one that really is still there reaches the refusal.
+   */
+  const alone = async (own: Db): Promise<void> => {
+    for (let i = 0; i < 100 && (await otherConnections(own)) > 0; i++) await setTimeout(50);
+  };
+
+  const putBack = async (own: Db, dir: string, stateFile: string, restoreCommand = loadConfig().restoreCommand) => {
+    await alone(own);
+    return restoreFrom(own, dir, {
       stateFile,
       backupRoot: root,
       blobStorePath: join(root, 'live-scratch'),
@@ -320,6 +330,7 @@ describe('the start after a restore', () => {
       store: { size: async () => 1 },
       ...quiet,
     });
+  };
 
   it('halts on a copy from the current epoch, and works again once it is confirmed', async () => {
     const { own, stateFile } = await aServer('syncserver_restore_current');

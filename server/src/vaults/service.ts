@@ -8,6 +8,7 @@
 import { randomUUID } from 'node:crypto';
 import { isFrozen } from '../account.js';
 import type { Db } from '../db.js';
+import { learnDeviceVault } from '../devices.js';
 import { dropUnreferenced } from '../holdings.js';
 import { DEPTH, removeNodesByDepth } from '../nodes/remove.js';
 import { refusalFromDatabase, type Refusal } from '../refusal.js';
@@ -70,10 +71,14 @@ export const listVaults = (db: Db, userId: string): Promise<VaultRow[]> =>
  *
  * What is the server's to make is the key **scope** — an identifier, not key material —
  * and the root, which is the one node with no name and therefore needs no key at all.
+ *
+ * **The device that makes a vault belongs to it** (D-139), in the same transaction, so there is never a
+ * vault whose maker is linked to nothing. Left to the first sync, removing a vault that had not been synced
+ * left its device signed in with the account's other vaults in reach (issue #520).
  */
 export const createVault = async (
   db: Db,
-  userId: string,
+  caller: { userId: string; deviceId: string },
   input: { id: string; nameEnc: string },
 ): Promise<{ id: string; rootNodeId: string } | Refusal> => {
   try {
@@ -88,13 +93,14 @@ export const createVault = async (
       await c.query(
         `INSERT INTO vaults (id, user_id, name_enc, root_node_id, vault_key_id, vault_key_scope_kind)
          VALUES ($1, $2, decode($3,'base64'), $4, $5, 'vault')`,
-        [input.id, userId, input.nameEnc, rootId, scope.rows[0]!.id],
+        [input.id, caller.userId, input.nameEnc, rootId, scope.rows[0]!.id],
       );
       await c.query(
         `INSERT INTO nodes (vault_id, id, parent_id, type, mtime, rev)
          VALUES ($1, $2, NULL, 'folder', now(), 0)`,
         [input.id, rootId],
       );
+      await learnDeviceVault(c, caller.deviceId, input.id);
 
       return { id: input.id, rootNodeId: rootId };
     });
@@ -127,8 +133,8 @@ export const renameVault = async (db: Db, userId: string, vaultId: string, nameE
  * to the right vault, and only then pressing Remove. Two disconnects, and no screen said so.
  *
  * **This deletes server-side data and nothing else.** Files on the device stay where they are; a device
- * that later opens a vault this removed finds it gone and says so, which is the honest end of the story
- * rather than a silent resync.
+ * that syncs the vault is signed out with it (D-139), and one the server never linked finds it gone and says
+ * so — either is the honest end of the story, where a silent resync would not be.
  *
  * **The one refusal that stays** is a share, and the reason surprises people: an **ended** share still
  * names the vault it lived in until the collector takes its row after the journal TTL. Ending a share is

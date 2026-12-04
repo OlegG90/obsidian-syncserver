@@ -530,8 +530,8 @@ CREATE TABLE devices (
     last_seen_at timestamptz,
     refresh_token_hash text,                     -- one per device, so "sign out this device" works (D-90)
     revoked_at   timestamptz,
-    -- The vault this device syncs (#364, D-139): learned when it first opens one, cleared when that
-    -- vault is removed. NULL for a console device, and for one that has not opened its vault yet.
+    -- The vault this device syncs (#364, D-139): learned when it makes or first opens one, cleared
+    -- when that vault is removed. NULL for a console device, and for one that has not chosen its vault yet.
     vault_id     uuid,
     -- Read by a person picking a device out of a list, so readable (#356, D-133).
     CONSTRAINT device_name_is_readable
