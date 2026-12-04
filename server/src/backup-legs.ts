@@ -12,8 +12,8 @@
  * the two legs separate and the window honest.
  */
 import { execFile } from 'node:child_process';
-import { copyAt } from './backup-copy.js';
-import { cp, mkdir, readdir, stat } from 'node:fs/promises';
+import { blobsIn, copyAt } from './backup-copy.js';
+import { cp, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Db } from './db.js';
 import { runCommand } from './restore-argv.js';
@@ -136,24 +136,9 @@ export const backupLegs = (
   },
 
   async copyBlobs() {
-    const target = blobDirOf(destination, runDir);
-    await cp(blobSource, target, { recursive: true });
-    let bytes = 0;
-    let count = 0;
-    const walk = async (dir: string): Promise<void> => {
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) {
-          await walk(full);
-        } else {
-          const s = await stat(full);
-          bytes += s.size;
-          count++;
-        }
-      }
-    };
-    await walk(target);
-    return { bytes, count };
+    const copy = copyAt(join(destination, runDir));
+    await cp(blobSource, copy.blobs, { recursive: true });
+    return blobsIn(copy);
   },
 });
 
@@ -182,6 +167,3 @@ export const backupRunDir = (stamp: string): string => `backup-${stamp}`;
 
 /** This run's own directory under the backup destination. */
 export const runDirOf = (destination: string, runDir: string): string => join(destination, runDir);
-
-/** Where the blob copy of a run lives, under the run's own destination. */
-export const blobDirOf = (destination: string, runDir: string): string => copyAt(join(destination, runDir)).blobs;

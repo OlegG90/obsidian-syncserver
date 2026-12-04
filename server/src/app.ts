@@ -144,7 +144,7 @@ export const buildApp = async (db: Db, cfg: Config, deps: EventsHub | AppDeps = 
   registerBootstrapGuard(app, db);
 
   // The halt after an unconfirmed restore (docs/11). The database is behind the state
-  // file, so a restore happened and nobody confirmed it — and the silent divergence the
+  // file, so a restore was made or begun and nobody confirmed it — and the silent divergence the
   // epoch exists to prevent would otherwise begin. Everything except the health check, the
   // console (which carries the confirm screen) and the restore endpoints answers
   // `restore_pending`, so the one way out stays reachable.
@@ -156,7 +156,9 @@ export const buildApp = async (db: Db, cfg: Config, deps: EventsHub | AppDeps = 
   // hook is the app that has to know whether it is halted; left to a caller, the default is
   // "fine" and the halt is one forgotten line away from never happening.
   await checkRestoreState(db, cfg.restoreStateFile);
-  const RESTORE_OPEN = new Set(['/health', '/auth/console', '/admin/restore', '/admin/restore/confirm', ...CONSOLE_PATHS]);
+  // `/auth/bootstrap` too: a server whose first restore failed has no administrator yet, and confirming
+  // needs one. It answers only while there is none, so it opens nothing on any other server.
+  const RESTORE_OPEN = new Set(['/health', '/auth/bootstrap', '/auth/console', '/admin/restore', '/admin/restore/confirm', ...CONSOLE_PATHS]);
   app.addHook('onRequest', async (req, reply) => {
     const path = req.url.split('?')[0] ?? '';
     if (RESTORE_OPEN.has(path)) return;
@@ -164,8 +166,8 @@ export const buildApp = async (db: Db, cfg: Config, deps: EventsHub | AppDeps = 
     return reply.code(503).send({
       error: 'restore_pending',
       message:
-        'This database is older than this server has ever run with — a restore happened and ' +
-        'was not confirmed. Open the console and confirm it, or investigate.',
+        'A backup was restored here, or a restore was started and failed, and nobody has confirmed it. ' +
+        'Open the console and confirm it, or investigate.',
     });
   });
 

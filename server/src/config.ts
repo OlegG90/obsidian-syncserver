@@ -116,7 +116,8 @@ export interface Config {
    */
   restoreCommand: string[];
   /**
-   * Where the server records the newest `restore_epoch` it has ever run with. This file is
+   * Where the server records the newest `restore_epoch` it has ever run with, and what a restore raises
+   * above it. This file is
    * what makes an unconfirmed restore detectable at the next start, and what the confirm
    * step raises the epoch ABOVE — it has to survive a restore, so it lives outside both
    * the database dump and the blob store (docs/08).

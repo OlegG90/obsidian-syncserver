@@ -265,7 +265,7 @@ not restore; it **prepares and confirms**:
 
 > **The console refuses to serve after an unconfirmed restore.** On every successful start the server
 > writes the current epoch to a small state file that lives outside both the database dump and the blob
-> store. If at startup the database's `restore_epoch` is *lower* than the file's, the database is older
+> store, and a restore raises that file above the database it puts back (D-96). If at startup the database's `restore_epoch` is *lower* than the file's, the database is older
 > than this instance — a restore happened and nobody bumped the epoch.
 >
 > The server then halts and asks the administrator to choose: "restored from backup" (raise the epoch above
@@ -275,7 +275,7 @@ not restore; it **prepares and confirms**:
 > console's first screen when signed in is the confirmation.
 >
 > The state file is also what makes the correct new epoch computable at all: it is the only record that
-> survives the restore holding the newest epoch this server ever ran with. `RESTORE_STATE_FILE` names it,
+> survives the restore and is never below the newest epoch this server ever ran with. `RESTORE_STATE_FILE` names it,
 > defaulting to `var/restore.epoch`.
 >
 > Without this guard the failure is silent: revision numbers get reused for different content, clients
@@ -283,5 +283,6 @@ not restore; it **prepares and confirms**:
 > procedure — increment the epoch — is exactly the step a human forgets under pressure, so the machine
 > checks it.
 
-Automatic bumping is deliberately *not* done. A wrong automatic bump forces a full resync for everyone; a
+Automatic bumping of the **database's** epoch is deliberately *not* done: the restore raises only the file,
+which halts the server and sends nobody into a resync. A wrong automatic bump forces a full resync for everyone; a
 wrong refusal costs one confirmation click.

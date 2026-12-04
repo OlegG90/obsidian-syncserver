@@ -14,7 +14,7 @@
  * because "is this directory a backup" is a question about the layout, and the layout is what this
  * knows. A caller that has to ask two modules to find out has learned the layout after all.
  */
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /** One run's copy on disk: the directory, and each half of it. */
@@ -32,6 +32,25 @@ export const copyAt = (dir: string): BackupCopy => ({
   dump: join(dir, 'database.dump'),
   blobs: join(dir, 'blobs'),
 });
+
+/** How much a copy's blob half holds: what its run records, and what a restore reads back. */
+export const blobsIn = async (copy: BackupCopy): Promise<{ bytes: number; count: number }> => {
+  let bytes = 0;
+  let count = 0;
+  const walk = async (dir: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else {
+        bytes += (await stat(full)).size;
+        count++;
+      }
+    }
+  };
+  await walk(copy.blobs);
+  return { bytes, count };
+};
 
 /**
  * Both halves have to be there before anything is touched: half a copy is not a copy.

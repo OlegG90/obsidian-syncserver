@@ -14,9 +14,15 @@ export const restoreScreen = (): void => {
     el('p', {
       className: 'muted',
       textContent:
-        'This database is older than this server has ever run with — a restore happened and was ' +
-        'not confirmed. Until you confirm, every client is refused, because the alternative is ' +
+        'A backup was restored here, or a restore was started and failed, and nobody has confirmed it. ' +
+        'Until you confirm, every client is refused, because the alternative is ' +
         'silent divergence: revision numbers reused, and files missing weeks later.',
+    }),
+    el('p', {
+      className: 'muted',
+      textContent:
+        'If the server’s log says the restore failed, confirm and then restore again from Backups. ' +
+        'Confirming is safe either way: devices resync and remove nothing.',
     }),
     status,
   );
@@ -24,7 +30,7 @@ export const restoreScreen = (): void => {
   const fill = async (): Promise<void> => {
     const s = await restoreStatus();
     status.replaceChildren(
-      el('p', { textContent: `database epoch ${s.dbEpoch}, server has run with ${s.fileEpoch ?? '—'}` }),
+      el('p', { textContent: `database epoch ${s.dbEpoch}, state file ${s.fileEpoch ?? '—'}` }),
     );
     page.append(button);
   };

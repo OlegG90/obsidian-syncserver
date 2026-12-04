@@ -16,10 +16,11 @@
  * collector sweeps. The window where a copy is half-applied should be the harmless half.
  */
 import { cp } from 'node:fs/promises';
-import { missingBlobs } from './backup.js';
+import { missingBlobs, settleRestoredRun } from './backup.js';
 import { copyAt, whatIsMissing } from './backup-copy.js';
 import type { Db } from './db.js';
 import { restoreArgv, runCommand } from './restore-argv.js';
+import { announceRestore } from './restore.js';
 
 /** What a restore found, said in the terms an operator acts on. */
 export interface RestoreOutcome {
@@ -80,6 +81,10 @@ export const restoreFrom = async (
   deps: {
     blobStorePath: string;
     restoreCommand: string[];
+    /** Where the epoch that outlives a restore is kept; raising it is what halts the next start. */
+    stateFile: string;
+    /** Where this server keeps its own copies, which decides whether the one restored from is among them. */
+    backupRoot: string;
     /** The live store, to ask what the restored database now references and cannot find. */
     store: { size(storageKey: string): Promise<number | undefined> };
     log?: (message: string) => void;
@@ -109,7 +114,23 @@ export const restoreFrom = async (
   await cp(copy.blobs, deps.blobStorePath, { recursive: true, force: true });
 
   log(`restoring the database from ${dump} into ${database}`);
-  await runCommand(cmd, args);
+  // On both sides, and on a failure too (D-96): `announceRestore` says why.
+  await announceRestore(db, deps.stateFile);
+  try {
+    await runCommand(cmd, args);
+  } catch (e) {
+    // Why `pg_restore` failed is the answer the operator needs, and half a database may not be able to
+    // say its epoch. The mark left above is what halts the server; this one can only raise it.
+    await announceRestore(db, deps.stateFile).catch(() => undefined);
+    throw e;
+  }
+  await announceRestore(db, deps.stateFile);
+
+  // Bookkeeping about the copy, and the restore has already happened: a failure here is said and not
+  // thrown, or the caller would report a restore that worked as one that did not.
+  await settleRestoredRun(db, dir, deps.backupRoot).catch((e: unknown) => {
+    log(`the row of the copy restored from could not be settled: ${e instanceof Error ? e.message : String(e)}`);
+  });
 
   // The report the decision in docs/08 promised and nothing produced. Asked of the LIVE store now that
   // both halves are back, which is the only moment the question means anything.

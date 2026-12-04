@@ -624,9 +624,9 @@ export interface BackupScheduleView extends BackupSchedule {
 export interface RestoreStatus {
   /** The epoch the running database holds. */
   dbEpoch: number;
-  /** The epoch this server has ever run with, from its state file. */
+  /** The state file's: the newest epoch this server ran with, or the mark a restore left above it. */
   fileEpoch: number | null;
-  /** True when the database is behind the state file — a restore happened and nobody confirmed it. */
+  /** True when the database is behind the state file — a restore was made or begun and nobody confirmed it. */
   pending: boolean;
 }
 

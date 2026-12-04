@@ -563,7 +563,7 @@ Staleness is still decided by the epoch and the journal TTL.
 
 | `410 reason` | Raised by | What the client must do |
 |---|---|---|
-| `restore` — `server_meta.restore_epoch` | the server is restored from a backup | full resync **without applying deletions** |
+| `restore` — `server_meta.restore_epoch`, or a position above the vault's `head_rev` | the server is restored from a backup | full resync **without applying deletions** |
 | `reset` — `vaults.reset_epoch` | the user runs a "my client is the source of truth" reset **on that vault** (AC-14) | full resync **applying deletions** |
 | `journal_ttl` — no epoch moved | the cursor is older than the oldest surviving journal row | full resync **applying deletions** |
 
@@ -579,7 +579,12 @@ tell the two local cases apart: a file it had synced (it knows the `node_id`) th
 contain **was** deleted, and a file it never uploaded is new and goes up. A hard reset would have moved
 `reset_epoch` and arrived under its own reason, so it cannot be confused with this one.
 
-**Both may only increase**, enforced by a trigger. Lowering an epoch makes every stale cursor look current
+**A cursor ahead of `head_rev` is answered `restore` too**, whatever its epoch says. `head_rev` only rises,
+so a position the vault has not reached was issued by a database that is no longer there. This catches a
+restore made around the server, by a `pg_restore` typed by hand or a volume snapshot, and it is the second
+line rather than the first: once new writes carry the head past the old cursor, nothing distinguishes them.
+
+**Both epochs may only increase**, enforced by a trigger. Lowering an epoch makes every stale cursor look current
 again, which disables the exact mechanism the epoch exists to provide.
 
 **A device can be stale in both epochs at once, and it is answered only once.** A client offline across both

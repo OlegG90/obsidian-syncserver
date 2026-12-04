@@ -248,6 +248,25 @@ describe('a cursor that cannot be answered', () => {
       'applying deletions after a rollback destroys work that exists nowhere else');
   });
 
+  it('answers 410 restore to a position this vault has not reached, though no epoch moved', async () => {
+    const at = await db.one<{ restore: string; reset: string; head: string }>(
+      `SELECT m.restore_epoch::text AS restore, v.reset_epoch::text AS reset, v.head_rev::text AS head
+         FROM vaults v CROSS JOIN server_meta m WHERE v.id = $1`, [vaultId]);
+    const epoch = { restore: Number(at!.restore), reset: Number(at!.reset) };
+
+    assert.equal((await delta(cursorAt(Number(at!.head), epoch))).statusCode, 200, 'the head itself is current');
+
+    const r = await delta(cursorAt(Number(at!.head) + 1, epoch));
+    assert.equal(r.statusCode, 410, 'the database went backwards under this cursor');
+    assert.equal(r.json().reason, 'restore', 'so an absence in it proves nothing');
+
+    // Mid-series, the position can be behind the head while the pinned bound is not.
+    const paging = encodeCursor(cfg.serverSecret, {
+      v: 1, uid: userId, vid: vaultId, epoch, rev: 0, hwm: Number(at!.head) + 1,
+    });
+    assert.equal((await delta(paging)).json().reason, 'restore');
+  });
+
   it('answers 410 journal_ttl when the entries it needed have been pruned', async () => {
     const at = await db.one<{ restore: string; reset: string }>(
       `SELECT m.restore_epoch::text AS restore, v.reset_epoch::text AS reset

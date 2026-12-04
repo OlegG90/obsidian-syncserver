@@ -9,8 +9,8 @@
  *     docker compose run --rm server node server/dist/restore-cli.js /backups/backup-2026-08-21T…
  *     docker compose start server
  *
- * The server then notices by itself: the epoch file outside the database is ahead of the database it has
- * just been given, so it halts and answers `restore_pending` until somebody confirms in the console
+ * The server then notices by itself: the restore raised the epoch file outside the database above the
+ * database it has just been given, so the server halts and answers `restore_pending` until somebody confirms in the console
  * ([08](../../docs/08-backup-restore.md)).
  */
 import { loadConfig } from './config.js';
@@ -34,6 +34,8 @@ try {
   const out = await restoreFrom(db, dir, {
     blobStorePath: cfg.blobStorePath,
     restoreCommand: cfg.restoreCommand,
+    stateFile: cfg.restoreStateFile,
+    backupRoot: cfg.backup.destination,
     store: openStore(cfg.blobStorePath),
   });
 
@@ -53,6 +55,7 @@ try {
   }
 
   for (const address of out.missing) console.error(`not restored: ${address}`);
+  console.log('Start the server and confirm the restore in the console: it serves nothing else until then.');
   // A restore that could not bring everything back still HAPPENED, and the operator has to know both
   // halves. Exit 0 with the list, rather than a failure that reads as "nothing was restored".
   process.exit(0);

@@ -12,8 +12,7 @@ import { copyFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { loadConfig } from '../src/config.js';
-import { connect, type Db } from '../src/db.js';
+import type { Db } from '../src/db.js';
 import {
   baselineNames,
   controlsTransaction,
@@ -26,9 +25,9 @@ import {
   SchemaRefusal,
   schemaVersion,
 } from '../src/schema.js';
+import { scratchDatabases } from './support/scratch.js';
 
-let admin: Db;
-const made: string[] = [];
+let scratch: ReturnType<typeof scratchDatabases>;
 const dirs: string[] = [];
 const quiet = { log: () => undefined };
 
@@ -38,15 +37,7 @@ const realMigrationCount = (await readMigrations()).length;
 /** `NNNN-name.sql` for the k-th migration after the real ones. */
 const afterReal = (k: number, name: string): string => `${String(realMigrationCount + k).padStart(4, '0')}-${name}.sql`;
 
-/** A fresh, empty database — the state a first start meets. Dropped again in `after`. */
-const emptyDatabase = async (name: string): Promise<Db> => {
-  await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-  await admin.query(`CREATE DATABASE ${name}`);
-  made.push(name);
-  const url = new URL(loadConfig().databaseUrl ?? 'postgres:///syncserver_dev?host=/var/run/postgresql');
-  url.pathname = `/${name}`;
-  return connect(url.toString());
-};
+const emptyDatabase = (name: string): Promise<Db> => scratch.empty(name);
 
 /** Some of the real migrations — all of them by default — plus extra files, in a directory of their own. */
 const migrationsWith = async (extra: Record<string, string>, keep: number = realMigrationCount): Promise<string> => {
@@ -64,14 +55,11 @@ const tableExists = async (db: Db, name: string): Promise<boolean> =>
   Boolean((await db.one<{ r: string | null }>('SELECT to_regclass($1)::text AS r', [name]))?.r);
 
 before(() => {
-  admin = connect(loadConfig().databaseUrl);
+  scratch = scratchDatabases();
 });
 
 after(async () => {
-  // FORCE, because a test that failed before closing its pool would otherwise leave a database
-  // nobody can drop and the next run cannot create.
-  for (const name of made) await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
-  await admin.close();
+  await scratch.drop();
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 

@@ -54,7 +54,12 @@ export const readPosition = async (db: Db, vaultId: string): Promise<VaultPositi
  * ahead, so the listing is current and deletions are applied.
  */
 export const rejectionFor = (cursor: CursorPayload, at: VaultPosition): CursorRejection | undefined => {
-  const restored = cursor.epoch.restore !== at.restoreEpoch;
+  // A position this vault has not reached was issued by a database that is no longer here: the
+  // head only rises, so it went backwards with no epoch to say so. That is a restore made around
+  // this server — a `pg_restore` by hand, a volume snapshot (#517). It is a second line and not
+  // the first, because new writes carry the head past the cursor and the question goes quiet.
+  const ahead = Math.max(cursor.rev, cursor.hwm ?? 0) > at.headRev;
+  const restored = ahead || cursor.epoch.restore !== at.restoreEpoch;
   const reset = cursor.epoch.reset !== at.resetEpoch;
 
   // Both stale at once: `restore` wins. The instructions contradict each other over the
