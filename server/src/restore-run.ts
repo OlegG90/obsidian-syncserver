@@ -114,9 +114,7 @@ export const restoreFrom = async (
   await cp(copy.blobs, deps.blobStorePath, { recursive: true, force: true });
 
   log(`restoring the database from ${dump} into ${database}`);
-  // Announced before the first table is dropped, and again whichever way it ended. A failure is
-  // announced too: whether `pg_restore` stopped before or after changing something is not knowable
-  // from here, and a halt nobody needed costs one confirmation, while serving half a restore costs notes.
+  // On both sides, and on a failure too (D-96): `announceRestore` says why.
   await announceRestore(db, deps.stateFile);
   try {
     await runCommand(cmd, args);

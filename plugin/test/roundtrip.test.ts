@@ -98,6 +98,34 @@ const client = new SyncClient(base, fetchTransport);
 let account: ReturnType<typeof openAccount>;
 let vaultId: string;
 
+const ADMIN_PASSWORD = 'the first administrator password';
+
+/**
+ * One request no client method makes: the operator's half of the server.
+ *
+ * The body is read ONCE. `assert.equal`'s message argument is evaluated whether or not the assertion
+ * holds, so `await res.text()` there consumes the stream the next line wants to parse — which fails as
+ * "Body has already been read", about the wrong thing.
+ */
+const ask = async (method: string, at: string, body?: unknown, headers: Record<string, string> = {}) => {
+  const res = await fetch(`${base}${at}`, {
+    method,
+    headers: { ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  return { status: res.status, text: await res.text() };
+};
+
+/**
+ * The ADMINISTRATOR signs in here, not a vault account: the console is a different kind of account
+ * (D-115), and it is the one that may issue an invitation or put a backup back.
+ */
+const consoleAccess = async (): Promise<string> => {
+  const signIn = await ask('POST', '/auth/console', { login: 'admin', password: ADMIN_PASSWORD });
+  assert.equal(signIn.status, 200, signIn.text);
+  return (JSON.parse(signIn.text) as { access: string }).access;
+};
+
 /** The session the first describe block lives on — connect → open → lock → open. */
 let sess: Session;
 
@@ -225,31 +253,12 @@ describe('a vault, end to end', () => {
    * client to redeem. It is three requests rather than none, and each one is the real path.
    */
   const inviteVaultAccount = async (login: string): Promise<string> => {
-    // Each body is read ONCE. `assert.equal`'s message argument is evaluated whether or not
-    // the assertion holds, so `await res.text()` there consumes the stream the next line
-    // wants to parse — which fails as "Body has already been read", about the wrong thing.
-    const ask = async (path: string, body: unknown, headers: Record<string, string> = {}) => {
-      const res = await fetch(`${base}${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...headers },
-        body: JSON.stringify(body),
-      });
-      return { status: res.status, text: await res.text() };
-    };
-
-    const bootstrap = await ask('/auth/bootstrap', { password: 'the first administrator password' });
+    const bootstrap = await ask('POST', '/auth/bootstrap', { password: ADMIN_PASSWORD });
     assert.equal(bootstrap.status, 201, bootstrap.text);
 
-    // The ADMINISTRATOR signs in here, not the account being invited: the console is a
-    // different kind of account (D-115), and it is the one that may issue an invitation.
-    const signIn = await ask('/auth/console', {
-      login: 'admin',
-      password: 'the first administrator password',
-    });
-    assert.equal(signIn.status, 200, signIn.text);
-    const { access } = JSON.parse(signIn.text) as { access: string };
-
+    const access = await consoleAccess();
     const invited = await ask(
+      'POST',
       '/admin/invitations',
       { login, quota_bytes: '10737418240' },
       { authorization: `Bearer ${access}` },
@@ -1417,15 +1426,9 @@ describe('a note made after the copy a server is restored from', () => {
   after(() => putBack?.());
 
   it('survives the restore, and goes up again once it is confirmed', async () => {
-    const opened = openAccount(
-      'a passphrase the server never sees',
-      fromBase64(sess.connection.accountSalt),
-      sess.connection.kdfParams,
-      sess.connection.wrappedSeed,
-    );
-    putBack = await onAnotherDevice(opened.seed, 'restored vault');
+    putBack = await onAnotherDevice(account.seed, 'restored vault');
     const vaultHere = randomUuid();
-    const kv = vaultKey(opened.seed, vaultHere);
+    const kv = vaultKey(account.seed, vaultHere);
     await client.createVault(vaultHere, encryptName(kv, 'restoredVault'));
 
     const vault = new FakeVault();
@@ -1439,15 +1442,10 @@ describe('a note made after the copy a server is restored from', () => {
       return report;
     };
 
-    const signIn = await fetch(`${base}/auth/console`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ login: 'admin', password: 'the first administrator password' }),
-    });
-    const { access } = (await signIn.json()) as { access: string };
+    const access = await consoleAccess();
     const operator = async (method: string, at: string) => {
-      const res = await fetch(`${base}${at}`, { method, headers: { authorization: `Bearer ${access}` } });
-      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+      const { status, text } = await ask(method, at, undefined, { authorization: `Bearer ${access}` });
+      return { status, body: JSON.parse(text) as Record<string, unknown> };
     };
 
     vault.seed(early, 'in the copy');

@@ -136,9 +136,9 @@ export const backupLegs = (
   },
 
   async copyBlobs() {
-    const target = blobDirOf(destination, runDir);
-    await cp(blobSource, target, { recursive: true });
-    return blobsIn(copyAt(join(destination, runDir)));
+    const copy = copyAt(join(destination, runDir));
+    await cp(blobSource, copy.blobs, { recursive: true });
+    return blobsIn(copy);
   },
 });
 
@@ -167,6 +167,3 @@ export const backupRunDir = (stamp: string): string => `backup-${stamp}`;
 
 /** This run's own directory under the backup destination. */
 export const runDirOf = (destination: string, runDir: string): string => join(destination, runDir);
-
-/** Where the blob copy of a run lives, under the run's own destination. */
-export const blobDirOf = (destination: string, runDir: string): string => copyAt(join(destination, runDir)).blobs;

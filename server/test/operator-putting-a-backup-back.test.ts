@@ -14,8 +14,6 @@
  * opens one makes its answer wrong. `tsx --test test/*.test.ts` gives a file a process.
  */
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { after, before, describe, it } from 'node:test';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rename, rm, readFile, stat } from 'node:fs/promises';
@@ -24,7 +22,7 @@ import { join } from 'node:path';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
-import { restoreArgv } from '../src/restore-argv.js';
+import { restoreArgv, runCommand } from '../src/restore-argv.js';
 import { listBackups, settleInterruptedRuns } from '../src/backup.js';
 import { copyAt, whatIsMissing } from '../src/backup-copy.js';
 import { claimInstance } from '../src/instance.js';
@@ -46,6 +44,9 @@ after(async () => {
   await rm(root, { recursive: true, force: true });
   await db.close();
 });
+
+/** Where a restore leaves its mark and looks for this server's own copies, for a test about neither. */
+const places = () => ({ stateFile: join(root, 'restore.epoch'), backupRoot: root });
 
 /** A directory shaped like a backup run: the dump beside the blob copy. */
 const aBackup = async (name: string, blobs: Record<string, string> = {}): Promise<string> => {
@@ -88,8 +89,7 @@ describe('what is not a backup', () => {
     const live = join(root, 'live-untouched');
 
     const out = await restoreFrom(db, dir, {
-      stateFile: join(root, 'restore.epoch'),
-      backupRoot: root,
+      ...places(),
       blobStorePath: live,
       restoreCommand: ['false'],
       store: { size: async () => undefined },
@@ -119,8 +119,7 @@ describe('refusing to run under a live server', () => {
 
     const live = join(root, 'live-refused');
     const out = await restoreFrom(db, await aBackup('under-a-server'), {
-      stateFile: join(root, 'restore.epoch'),
-      backupRoot: root,
+      ...places(),
       blobStorePath: live,
       // A command that would fail loudly if it were ever reached.
       restoreCommand: ['false'],
@@ -144,8 +143,7 @@ describe('refusing to run under a live server', () => {
       assert.deepEqual(await claimInstance(claim), { ok: true });
       const { rows } = await claim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       const out = await restoreFrom(db, await aBackup('under-its-own-claim'), {
-        stateFile: join(root, 'restore.epoch'),
-        backupRoot: root,
+        ...places(),
         blobStorePath: join(root, 'live-under-its-own-claim'),
         restoreCommand: ['true'],
         store: { size: async () => 1 },
@@ -165,8 +163,7 @@ describe('the report a restore leaves behind', () => {
     const dir = await aBackup('with-a-report');
     const held = new Set(['aa'.repeat(32)]);
     const out = await restoreFrom(db, dir, {
-      stateFile: join(root, 'restore.epoch'),
-      backupRoot: root,
+      ...places(),
       blobStorePath: join(root, 'live-report'),
       // `true` exits zero and does nothing: this test is about the walk, not about pg_restore.
       restoreCommand: ['true'],
@@ -191,8 +188,7 @@ describe('the report a restore leaves behind', () => {
     await writeFile(join(live, 'cc', 'cc'.repeat(32)), 'was already here');
 
     await restoreFrom(db, dir, {
-      stateFile: join(root, 'restore.epoch'),
-      backupRoot: root,
+      ...places(),
       blobStorePath: live,
       restoreCommand: ['true'],
       store: { size: async () => 1 },
@@ -251,8 +247,7 @@ describe('the arguments pg_restore actually sees', () => {
     const dir = await aBackup('argv');
     const seen = join(root, 'argv-seen');
     const out = await restoreFrom(db, dir, {
-      stateFile: join(root, 'restore.epoch'),
-      backupRoot: root,
+      ...places(),
       blobStorePath: join(root, 'live-argv'),
       restoreCommand: ['sh', '-c', `printf '%s\n' "$@" > ${seen}`, 'sh', '-d'],
       store: { size: async () => 1 },
@@ -272,8 +267,7 @@ describe('the arguments pg_restore actually sees', () => {
     const live = join(root, 'live-unconfigured');
     await assert.rejects(
       restoreFrom(db, dir, {
-        stateFile: join(root, 'restore.epoch'),
-        backupRoot: root,
+        ...places(),
         blobStorePath: live,
         restoreCommand: [],
           store: { size: async () => 1 },
@@ -313,7 +307,7 @@ describe('the start after a restore', () => {
 
   const copyOf = async (name: string, blobs: Record<string, string> = {}): Promise<string> => {
     const dir = await aBackup(`copy-of-${name}`, blobs);
-    await promisify(execFile)('pg_dump', ['--format=custom', '-d', scratchUrl(name), '-f', copyAt(dir).dump]);
+    await runCommand('pg_dump', ['--format=custom', '-d', scratchUrl(name), '-f', copyAt(dir).dump]);
     return dir;
   };
 

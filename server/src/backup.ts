@@ -352,16 +352,19 @@ export const settleRestoredRun = async (db: Db, dir: string, backupRoot: string)
 
   const dump = await stat(at.dump);
   const blobs = await blobsIn(at);
+  // `mtime` on both sides: it rounds where `mtimeMs` does not, and a window closing a millisecond before
+  // its own dump is one the schema refuses.
+  const copied = (await stat(at.blobs)).mtime;
+  const closed = copied > dump.mtime ? copied : dump.mtime;
   await db.query(
-    `UPDATE backup_runs r
-        SET status = 'ok', finished_at = t.closed, db_done_at = t.dumped,
-            blobs_done_at = t.closed, window_closed_at = t.closed,
-            bytes = $4, blob_count = $5, destination = $6
-       FROM (SELECT id, GREATEST(window_opened_at, $2::timestamptz) AS dumped,
-                    GREATEST(window_opened_at, $2::timestamptz, $3::timestamptz) AS closed
-               FROM backup_runs) t
-      WHERE r.id = $1 AND t.id = r.id`,
-    [run.id, dump.mtime, (await stat(at.blobs)).mtime, dump.size + blobs.bytes, blobs.count, destination],
+    `UPDATE backup_runs
+        SET status = 'ok', bytes = $4, blob_count = $5, destination = $6,
+            db_done_at       = GREATEST(window_opened_at, $2::timestamptz),
+            blobs_done_at    = GREATEST(window_opened_at, $3::timestamptz),
+            window_closed_at = GREATEST(window_opened_at, $3::timestamptz),
+            finished_at      = GREATEST(window_opened_at, $3::timestamptz)
+      WHERE id = $1`,
+    [run.id, dump.mtime, closed, dump.size + blobs.bytes, blobs.count, destination],
   );
   await selfCheck(db, openStore(at.blobs), run.id);
 };
