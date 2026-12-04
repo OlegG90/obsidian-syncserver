@@ -187,6 +187,40 @@ is refused, because it is what a restore would use and what the verification rea
 leave itself without a backup is worth more than one that does exactly as it is told. A run still in
 progress is refused, and a copy already gone is not an error.
 
+## The history and the directory
+
+`backup_runs` is inside the database a restore replaces, so a restore brings back the history as it stood
+when the copy was taken. The copies taken since are still in the backup directory, and nothing in the
+database names them. **Each copy therefore carries its own run, and the start after a restore makes the
+history agree with the directory** (D-145).
+
+**`run.json` in the run directory holds the run's row**: timings, who asked (`source`), sizes, outcome,
+verification. It is written once the dump is done, again when the run settles or fails, and again when a
+check says something new. A copy without it restores just as well, so failing to write it is a warning and
+not a failed backup. Copies an older release took are given theirs on an ordinary start, while the database
+still knows what they were.
+
+**While a restore is unconfirmed, each start compares the two**, after the migrations, because a restored
+database may carry an older schema. Rows and directories are matched by the directory's **name**: another
+host, or another mount, wrote a different path, and the row takes the one this server sees.
+
+- **A run directory no row names is given a row**, from its `run.json`. It is then a copy like any other: it
+  can be restored or removed, and retention counts it if the schedule took it. One whose `run.json` still
+  says `running` was interrupted among its blobs, and is listed as failed.
+- **Without a usable `run.json` the row is read from disk**: the start from the directory's name, the rest
+  from the files. Its `source` is `manual`, so **retention never removes it** — the server cannot tell that
+  the schedule took it. It is not marked verified. Blobs the *restored* database references and the copy
+  lacks are put on its row as an error; that database is older than the copy, so this finds a copy cut off
+  early and cannot prove one whole. A directory missing either half is listed as failed, so that what it
+  occupies can be seen and removed.
+- **A row whose directory is not there loses its destination**: the copy was removed after the restored one
+  was taken. Except when there is no run directory at all, which is what a volume that is not mounted looks
+  like.
+
+**The schedule waits for the confirmation, and then counts from it.** It came back with the database, number
+to keep included, and a run ends by sweeping. A halted server takes no scheduled backup, and a moment that
+passed before the confirmation is not owed, so whoever confirmed has until the next one to look at the number.
+
 ## What backups do not replace
 
 - **Version history is not a backup.** It lives in the same database: corruption or a mistaken `DROP`
@@ -258,7 +292,8 @@ the state it is actually in.
    this procedure raises nothing — see [15](15-operator-manual.md).
    The dump was taken while its own run was still in progress, so the restored database holds that run as
    `running`. The restore settles it: the copy just restored from is `ok`, with its figures read from disk
-   and checked like a new one, and can be restored again;
+   and checked like a new one, and can be restored again. Copies taken after it are put back into the history
+   at the next start ([above](#the-history-and-the-directory));
 3. **raise `restore_epoch` above every epoch that has ever been handed out.** Not `+ 1`: the restored
    database brings back an *old* epoch with it, and a blind increment can land on a value clients have
    already seen — cursors from that generation would pass validation and the protection would be off

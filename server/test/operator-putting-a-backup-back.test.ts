@@ -24,11 +24,17 @@ import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
 import { restoreArgv, runCommand } from '../src/restore-argv.js';
-import { listBackups, settleInterruptedRuns } from '../src/backup.js';
+import { listBackups, runBackup, settleInterruptedRuns } from '../src/backup.js';
 import { copyAt, whatIsMissing } from '../src/backup-copy.js';
+import { backupLegs, backupRunDir, runDirOf, serverVersionLine } from '../src/backup-legs.js';
+import { reconcileRuns, recordOlderRuns } from '../src/backup-reconcile.js';
+import { removeBackupCopy } from '../src/backup-remove.js';
+import { saveSchedule } from '../src/backup-schedule.js';
+import { sweepScheduledCopies, takeScheduledBackup } from '../src/backup-scheduler.js';
+import { openStore } from '../src/blobs/store.js';
 import { claimInstance } from '../src/instance.js';
 import { currentDatabase, otherConnections, restoreFrom } from '../src/restore-run.js';
-import { confirmRestore, readFileEpoch, restoreStatus, writeEpochFile } from '../src/restore.js';
+import { checkRestoreState, confirmRestore, readFileEpoch, restoreStatus, writeEpochFile } from '../src/restore.js';
 import { ensureSchema } from '../src/schema.js';
 import { claimSeededAdmin, SEEDED_ADMIN_ID } from './support/accounts.js';
 import { scratchDatabases, scratchUrl } from './support/scratch.js';
@@ -397,6 +403,191 @@ describe('the start after a restore', () => {
     assert.equal(await settleInterruptedRuns(own), 0, 'the run is not a failure');
     assert.deepEqual(await listBackups(own), [], 'and not a copy this server could restore from');
     await own.close();
+  });
+
+  describe('the copies taken after the one restored from', () => {
+    /** A server with a backup root of its own, and a way to take a real copy into it. */
+    const aServerWithCopies = async (name: string) => {
+      const { own: first, stateFile } = await aServer(name);
+      // Replaced at each restore, as the process is: the restore counts what the last one left open
+      // as a server still running.
+      let own = first;
+      const home = join(root, `home-of-${name}`);
+      const backups = join(home, 'backups');
+      const live = join(home, 'blobs');
+      await mkdir(join(live, 'aa'), { recursive: true });
+      await mkdir(backups);
+      await writeFile(join(live, 'aa', 'aa'.repeat(32)), 'twelve bytes');
+      const version = await serverVersionLine(own);
+      const take = async (at: string, source: 'manual' | 'schedule' = 'manual', broken = false): Promise<string> => {
+        const runDir = backupRunDir(new Date(at));
+        const dir = runDirOf(backups, runDir);
+        const legs = backupLegs(backups, ['pg_dump', '--format=custom', '-d', scratchUrl(name)], live, runDir, version);
+        const out = await runBackup(
+          own,
+          broken ? { ...legs, copyBlobs: async () => { await legs.copyBlobs(); throw new Error('the disk filled up'); } } : legs,
+          dir,
+          { source, log: () => undefined, warn: () => undefined, openCopy: (d) => openStore(copyAt(d).blobs) },
+        );
+        assert.equal(out.status, broken ? 'failed' : 'ok', String(out.error));
+        return dir;
+      };
+      /** The restore, and what the start after it does to the history. */
+      const restoreAndStart = async (dir: string): Promise<void> => {
+        await own.close();
+        own = connect(scratchUrl(name));
+        const out = await restoreFrom(own, dir, {
+          stateFile, backupRoot: backups, blobStorePath: live, store: openStore(live),
+          restoreCommand: loadConfig().restoreCommand, ...quiet,
+        });
+        assert.ok(!('kind' in out), `it ran: ${JSON.stringify(out)}`);
+        await settleInterruptedRuns(own);
+        assert.equal((await checkRestoreState(own, stateFile)).pending, true);
+        await reconcileRuns(own, backups, () => undefined);
+      };
+      const row = async (dir: string) => (await listBackups(own)).find((r) => r.destination === dir);
+      return { current: () => own, stateFile, backups, take, restoreAndStart, row };
+    };
+
+    it('are listed again as they were, and count for the schedule that took them', async () => {
+      const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_newer');
+      const first = await take('2026-08-01T02:00:00Z', 'schedule');
+      const second = await take('2026-08-02T02:00:00Z', 'schedule');
+      const byHand = await take('2026-08-02T09:00:00Z');
+      const broken = await take('2026-08-02T10:00:00Z', 'manual', true);
+      const last = await take('2026-08-03T02:00:00Z', 'schedule');
+      const before = new Map(await Promise.all([second, byHand, broken, last].map(async (d) => [d, await row(d)] as const)));
+
+      await restoreAndStart(first);
+
+      for (const [dir, was] of before) {
+        const { id: _, ...now } = (await row(dir)) ?? assert.fail(`${dir} is not in the list`);
+        const { id: __, ...then } = was!;
+        assert.deepEqual(now, then);
+      }
+      assert.equal((await row(byHand))!.source, 'manual');
+      assert.match((await row(broken))!.error!, /the disk filled up/, 'a failed run is not promoted to a copy');
+      assert.ok((await row(last))!.verifiedAt);
+
+      // A second start finds nothing left to do.
+      const listed = (await listBackups(current())).length;
+      await reconcileRuns(current(), backups, () => undefined);
+      assert.equal((await listBackups(current())).length, listed);
+
+      assert.equal(await sweepScheduledCopies(current(), backups, 2, () => undefined), 1);
+      assert.ok(!existsSync(first), 'the oldest scheduled copy is the one past the number kept');
+      assert.ok(existsSync(byHand));
+      assert.equal(await removeBackupCopy(current(), backups, (await row(byHand))!.id), undefined);
+      assert.ok(!existsSync(byHand));
+      await current().close();
+    });
+
+    it('can be restored from in their turn', async () => {
+      const { current, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_forward');
+      const older = await take('2026-08-01T02:00:00Z');
+      const newer = await take('2026-08-02T02:00:00Z', 'schedule');
+      await restoreAndStart(older);
+      assert.equal((await row(newer))?.status, 'ok');
+      await restoreAndStart(newer);
+      assert.equal((await row(newer))?.status, 'ok');
+      assert.equal((await row(newer))?.source, 'schedule');
+      assert.equal((await row(older))?.status, 'ok');
+      await current().close();
+    });
+
+    it('are not called good when the process went while copying them', async () => {
+      const { current, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_killed');
+      const first = await take('2026-08-01T02:00:00Z');
+      const killed = await take('2026-08-02T02:00:00Z', 'schedule');
+      // What the run writes after its dump, and what a kill among the blobs leaves in place.
+      const { finished_at: _, window_closed_at: __, blobs_done_at: ___, ...after } = JSON.parse(await readFile(copyAt(killed).record, 'utf8'));
+      await writeFile(copyAt(killed).record, JSON.stringify({ ...after, status: 'running' }));
+      await restoreAndStart(first);
+      assert.equal((await row(killed))?.status, 'failed');
+      assert.equal((await row(killed))?.source, 'schedule');
+      assert.match((await row(killed))!.error!, /interrupted/);
+      await current().close();
+    });
+
+    it('are safe from the restored schedule until somebody has seen it', async () => {
+      const { current, stateFile, backups, take, restoreAndStart } = await aServerWithCopies('syncserver_restore_schedule');
+      // The number the restored copy remembers, and the moments passed since it was taken.
+      await saveSchedule(current(), { enabled: true, time: '02:00', days: [0, 1, 2, 3, 4, 5, 6], zone: 'UTC', keep: 1 }, new Date('2026-08-01T00:00:00Z'));
+      const copies = [];
+      for (const day of ['01', '02', '03']) copies.push(await take(`2026-08-${day}T02:00:00Z`, 'schedule'));
+      await restoreAndStart(copies[0]!);
+
+      const deps = { destination: backups, makeLegs: () => assert.fail('a backup was started') };
+      const tick = () => takeScheduledBackup(current(), deps, new Date(), () => undefined);
+      assert.equal(await tick(), 'none', 'not while the server is halted');
+      await confirmRestore(current(), { id: SEEDED_ADMIN_ID, login: 'admin' }, stateFile);
+      assert.equal(await tick(), 'none', 'and not for a moment that passed before the confirmation');
+      for (const dir of copies) assert.ok(existsSync(dir));
+      await current().close();
+    });
+
+    it('keep who took them when an older release took them and this one has started since', async () => {
+      const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_upgraded');
+      const first = await take('2026-08-01T02:00:00Z');
+      const older = await take('2026-08-02T02:00:00Z', 'schedule');
+      await rm(copyAt(older).record);
+      await recordOlderRuns(current(), backups);
+      await restoreAndStart(first);
+      assert.equal((await row(older))?.source, 'schedule');
+      assert.ok((await row(older))?.verifiedAt);
+      await current().close();
+    });
+
+    it('that carry no record of their own are read from disk, and belong to nobody’s schedule', async () => {
+      const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_unrecorded');
+      const first = await take('2026-08-01T02:00:00Z');
+      const whole = await take('2026-08-02T02:00:00Z', 'schedule');
+      const torn = await take('2026-08-03T02:00:00Z', 'schedule');
+      const half = await take('2026-08-04T02:00:00Z', 'schedule');
+      await rm(copyAt(whole).record);
+      await writeFile(copyAt(torn).record, '{"status":"ok"');
+      await rm(copyAt(half).record);
+      await rm(copyAt(half).blobs, { recursive: true });
+      await mkdir(join(backups, 'not-a-run'));
+
+      await restoreAndStart(first);
+
+      for (const dir of [whole, torn]) {
+        const found = await row(dir);
+        assert.equal(found?.status, 'ok');
+        assert.equal(found?.source, 'manual', 'retention may not remove what it cannot tell the schedule took');
+        assert.equal(found?.blobCount, '1');
+        assert.equal(Number(found?.bytes), (await stat(copyAt(dir).dump)).size + 12);
+        assert.equal(found?.verifiedAt, null, 'nothing says it was ever checked');
+      }
+      assert.equal(new Date((await row(whole))!.startedAt).toISOString(), '2026-08-02T02:00:00.000Z');
+      assert.equal((await row(half))?.status, 'failed', 'half a copy is listed so it can be removed');
+      assert.match((await row(half))!.error!, /blobs is missing/);
+      assert.equal((await listBackups(current())).length, 4, 'and nothing else in the directory is a run');
+      await current().close();
+    });
+
+    it('leave the list when the restored history names copies that have since gone, or moved', async () => {
+      const { current, backups, take, restoreAndStart, row } = await aServerWithCopies('syncserver_restore_gone');
+      const gone = await take('2026-08-01T02:00:00Z', 'schedule');
+      const moved = await take('2026-08-02T02:00:00Z', 'schedule');
+      // As another host, or a container with another mount, recorded it.
+      await current().query(`UPDATE backup_runs SET destination = '/elsewhere/backup-2026-08-02T02-00-00-000Z' WHERE destination = $1`, [moved]);
+      const from = await take('2026-08-03T02:00:00Z');
+      await rm(gone, { recursive: true });
+
+      await restoreAndStart(from);
+
+      assert.equal(await row(gone), undefined);
+      assert.equal((await row(moved))?.source, 'schedule', 'matched by name, so it is one row and not two');
+      assert.equal((await listBackups(current())).length, 2);
+      // A root with nothing in it may be a volume that is not mounted, so it writes nothing off.
+      await rm(backups, { recursive: true });
+      await mkdir(backups);
+      await reconcileRuns(current(), backups, () => undefined);
+      assert.ok(await row(moved));
+      await current().close();
+    });
   });
 
   it('lets a server with no administrator be claimed while it is halted', async () => {

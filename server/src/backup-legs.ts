@@ -159,11 +159,18 @@ export const legsFor = (
 /**
  * A per-run directory, named so an operator can tell one from another.
  *
- * The stamp is a timestamp rendered filesystem-safe (no `:` or `.`). This is the one rule
+ * The name is the run's instant rendered filesystem-safe (no `:` or `.`). This is the one rule
  * the whole layout leans on: the route names the run, the legs copy into it, and a verify
  * reopens it from the recorded destination — so a single spelling keeps all three honest.
  */
-export const backupRunDir = (stamp: string): string => `backup-${stamp}`;
+export const backupRunDir = (at: Date): string => `backup-${at.toISOString().replace(/[:.]/g, '-')}`;
+
+/** When a run began, read back out of its directory's name; nothing for a name that says no instant. */
+export const startedOf = (runDir: string): Date | undefined => {
+  const m = /^backup-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/.exec(runDir);
+  const at = m ? new Date(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`) : undefined;
+  return at && !Number.isNaN(at.getTime()) ? at : undefined;
+};
 
 /** This run's own directory under the backup destination. */
 export const runDirOf = (destination: string, runDir: string): string => join(destination, runDir);

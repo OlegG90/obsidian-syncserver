@@ -252,7 +252,7 @@ export const registerAdminRoutes = (
     if (backupInProgress()) {
       return refuseWith(reply, 409, 'backup_in_progress', 'A backup is already being written; it shows in the list.');
     }
-    const runDir = backupRunDir(new Date().toISOString().replace(/[:.]/g, '-'));
+    const runDir = backupRunDir(new Date());
     // The destination recorded on the row is THIS run's directory, so verify knows where
     // the copy lives. `backupLegs` puts it under `destination/<runDir>/`.
     const runDestination = runDirOf(backup.destination, runDir);
