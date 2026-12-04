@@ -436,6 +436,7 @@ describe('the start after a restore', () => {
       const restoreAndStart = async (dir: string): Promise<void> => {
         await own.close();
         own = connect(scratchUrl(name));
+        await alone(own);
         const out = await restoreFrom(own, dir, {
           stateFile, backupRoot: backups, blobStorePath: live, store: openStore(live),
           restoreCommand: loadConfig().restoreCommand, ...quiet,
