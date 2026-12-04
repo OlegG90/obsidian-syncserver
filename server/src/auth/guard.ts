@@ -132,7 +132,7 @@ export const liveDevice = (db: Db, caller: Caller): Promise<{ vaultId: string | 
  * joining one), and a share the path names, whose vault is this one's only if this vault takes part.
  *
  * **A device whose vault is not known yet passes.** A device that has just paired has not chosen one,
- * and the first vault it opens becomes its vault (D-139). The console's device never has one, and holds
+ * and the first vault it makes or opens becomes its vault (D-139). The console's device never has one, and holds
  * no vault to reach.
  */
 const withinItsVault = async (req: FastifyRequest, caller: Caller): Promise<boolean> => {

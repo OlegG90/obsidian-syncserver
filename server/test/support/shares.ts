@@ -258,11 +258,11 @@ export const strangerVaultKey = async () => {
 
 // A fresh name per join: siblings must be uniquely named, and several tests land a
 // replica under the same folder of the same vault.
-export const join = async (shareId: string, name = `their copy ${randomUUID()}`) =>
+export const join = async (shareId: string, name = `their copy ${randomUUID()}`, access = w.strangerAccess) =>
   w.app.inject({
     method: 'POST',
     url: `/shares/${shareId}/join`,
-    headers: { authorization: `Bearer ${w.strangerAccess}` },
+    headers: { authorization: `Bearer ${access}` },
     payload: {
       vault_id: w.strangerVaultId,
       parent_id: await strangerRoot(),

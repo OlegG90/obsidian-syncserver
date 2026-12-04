@@ -92,9 +92,11 @@ describe('vaults', () => {
   it('renames only the encrypted label', async () => {
     const id = randomUUID();
     await createVault(id, 'before');
+    // A device reaches the vault it made and no other (D-140), and this suite's has made several.
+    const own = { authorization: `Bearer ${deviceToken(app, userId, await aDevice(db, userId, { vaultId: id }))}` };
     const before = await db.one<{ root: string }>(`SELECT root_node_id AS root FROM vaults WHERE id = $1`, [id]);
 
-    const r = await app.inject({ method: 'PUT', url: `/vaults/${id}`, headers: auth(), payload: { name_enc: b64('after') } });
+    const r = await app.inject({ method: 'PUT', url: `/vaults/${id}`, headers: own, payload: { name_enc: b64('after') } });
     assert.equal(r.statusCode, 204);
 
     const after_ = await db.one<{ root: string; label: string }>(
@@ -257,7 +259,8 @@ describe('removing a vault lets a frozen account back in (issue #236)', () => {
     // which is the state the freeze exists to hold.
     const acc = await freshAccount();
     const one = await vaultHoldingAFile(acc.token, randomBytes(4096));
-    await vaultHoldingAFile(acc.token, randomBytes(4096));
+    // The second vault on a second device: each syncs the one it made (D-139).
+    await vaultHoldingAFile(deviceToken(app, acc.id, await aDevice(db, acc.id)), randomBytes(4096));
     await db.query(`UPDATE users SET quota_bytes = 1000, frozen_at = now() WHERE id = $1`, [acc.id]);
 
     const r = await app.inject({ method: 'DELETE', url: `/vaults/${one}`, headers: { authorization: `Bearer ${acc.token}` }, payload: { auth_secret: TEST_AUTH_SECRET } });

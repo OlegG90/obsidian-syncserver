@@ -33,10 +33,10 @@ export const activeDevices = (db: Db, userId: string): Promise<DeviceRow[]> =>
   );
 
 /**
- * Learn which vault a device syncs, the first time it opens one (#364, D-139).
+ * Learn which vault a device syncs, the first time it makes or opens one (#364, D-139).
  *
- * Only while the link is empty: the plugin opens the vault it syncs and no other, so the first vault a
- * device opens IS its vault, and nothing afterwards may quietly move it. That covers every way a device
+ * Only while the link is empty: the plugin makes or opens the vault it syncs and no other, so the first
+ * one a device names IS its vault, and nothing afterwards may quietly move it. That covers every way a device
  * arrives — pairing and recovery choose the vault on the client after registering — and every device
  * registered before the server asked. Called after ownership is checked, so the vault is the account's.
  */

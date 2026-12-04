@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { requireAuth } from '../auth/guard.js';
 import { tokenMatches } from '../crypto.js';
 import type { Db } from '../db.js';
+import { learnDeviceVault } from '../devices.js';
 import { refuse } from '../refuse-http.js';
 import { resetVault } from './reset.js';
 import { createVault, deleteVault, listVaults, readUsage, renameVault } from './service.js';
@@ -25,6 +26,9 @@ export const registerVaultRoutes = (app: FastifyInstance, db: Db): void => {
     // `id!`: the test above is the check, and a regex is not one the compiler can see.
     const out = await createVault(db, req.caller!.userId, { id: req.body.id!, nameEnc: req.body.name_enc });
     if ('kind' in out) return refuse(reply, out);
+    // Without this a device that made its vault and has not synced yet belonged to none, and removing the
+    // vault left it signed in with the account's other vaults in reach (issue #520).
+    await learnDeviceVault(db, req.caller!.deviceId, out.id);
     return reply.code(201).send({ id: out.id, root_node_id: out.rootNodeId });
   });
 
