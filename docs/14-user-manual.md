@@ -308,6 +308,18 @@ then they delete like any others.
 
 ---
 
+## When this device has the right copy
+
+After a bad merge or a half-finished migration, the server's copy can be the one nobody wants.
+**Settings → SyncServer → Vaults → Replace what the server holds** empties this vault on the server and
+uploads what is on this device instead.
+
+Your other devices resync on their next pass. Anything they hold that this copy does not is moved into a
+`_Reset` folder there, never deleted. Shared folders are left alone. **The server's trash and the notes'
+version history are gone for good**, so press it on the device you are sure of.
+
+---
+
 ## Moving the server
 
 **Settings → SyncServer → Server address.** An IP, a host name, a tunnel — it only describes where *this

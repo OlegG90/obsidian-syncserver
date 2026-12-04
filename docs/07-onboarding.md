@@ -332,6 +332,9 @@ worth having:
 | **client is the source of truth** | **hard-destroys this vault's server state** and re-uploads the local vault |
 | **server is the source of truth** | wipes the local vault and downloads everything from the server |
 
+The first is started in the plugin's window, **Vaults → Replace what the server holds**, behind a
+confirmation that says what happens to the other devices.
+
 The second is simple: purely client-side, the server does not change, no epoch moves. The first is the
 reason this section exists.
 

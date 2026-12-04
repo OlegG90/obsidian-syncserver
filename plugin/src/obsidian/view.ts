@@ -122,8 +122,10 @@ export class SyncServerView extends ItemView {
     const body = host.createEl('div');
     if (this.current === 'trash') this.panels.trashSection(body);
     else if (this.current === 'shares') this.panels.shareSection(body);
-    else if (this.current === 'vaults') this.panels.vaultSection(body);
-    else this.panels.approveSection(body);
+    else if (this.current === 'vaults') {
+      this.panels.vaultSection(body);
+      this.panels.resetSection(body);
+    } else this.panels.approveSection(body);
 
     this.surface.watch();
   }
