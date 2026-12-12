@@ -589,8 +589,8 @@ be ticked, so this is what it stands for.
 Most of what [02](02-architecture.md) demands of a phone is already structural rather than pending: the
 bundle carries no Node API and no native dependency (the crypto is pure TypeScript for exactly this
 reason), `manifest.json` sets `isDesktopOnly: false`, the device registers under its own platform, and iOS
-having no background execution is already written into the protocol — a change notification only shortens
-the wait while the app is open ([04](04-sync-protocol.md)).
+having no background execution is already written into the protocol — changes arrive
+while the app is open and when it is opened again ([04](04-sync-protocol.md)).
 
 The status-bar rule ([02](02-architecture.md)) was the one this list got wrong. Commands satisfied "never
 alone" and the row was counted as met — then a phone showed **nothing at all** until the user went hunting

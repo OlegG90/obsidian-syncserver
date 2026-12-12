@@ -143,13 +143,13 @@ You can also start one yourself, at any time:
 - **Sync now** in the command palette.
 
 Changes **coming the other way** arrive on their own too — another of your devices saving a note, or a
-shared folder moving. There is no timer anywhere in this; it is a live connection, so the change arrives
-rather than being waited for. Whatever moved while there was no connection is fetched when there is one
-again: when the network returns, and on a phone when you come back to Obsidian.
+shared folder moving. It is a live connection, so the change arrives rather than being waited for. Whatever moved while there was no connection is fetched when there is one
+again: when the network returns, and when you come back to Obsidian. These syncs go both ways, so they also
+send what you changed here, even with *Sync after local changes* off.
 
 **A sync that moved nothing says nothing.** You will not get a notice every few minutes telling you
 there was nothing to do. Anything that needs you — a conflict, a file that failed, an account over its
-limit — is still said, and the sync state is always on the ribbon icon.
+limit — is still said, once, and the sync state is always on the ribbon icon.
 
 ### When a sync misses a change you know you made
 

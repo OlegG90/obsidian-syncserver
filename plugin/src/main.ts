@@ -526,6 +526,7 @@ export default class SyncServerPlugin extends Plugin {
     // Before the rest: a quiet period still counting would fire against a session being torn down.
     await teardownStep('stop watching for local changes', () => this.localChanges?.stop());
     await teardownStep('close the push connection', () => this.stopPush());
+    await teardownStep('forget a hint still waiting', () => this.sync?.stop());
     await teardownStep('remove the stylesheets', () => {
       for (const id of [SHARED_MARKS_STYLE, UNSEEN_STYLE, SPINNER_STYLE]) setStyle(id, '');
     });
@@ -1187,7 +1188,9 @@ export default class SyncServerPlugin extends Plugin {
       return;
     }
     this.setPhase({ kind: 'locked' });
-    void this.stopPush();
+    // Closed with the session, and started again to wait for the next one: nothing else restarts it, and
+    // a device unlocked after this would otherwise hear nothing until Obsidian restarted (issue #529).
+    void this.stopPush().then(() => this.startPush());
     new Notice('SyncServer: locked.');
   }
 

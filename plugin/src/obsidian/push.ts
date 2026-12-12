@@ -88,11 +88,17 @@ export class PushListener {
   async stop(): Promise<void> {
     this.stopped = true;
     this.started = false;
+    this.letGo();
+  }
+
+  /** Drop the socket and any reconnect waiting. Let go of before it is closed, so that its `onclose`
+   * finds it is nobody's and schedules nothing. */
+  private letGo(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    const s = this.socket;
+    const socket = this.socket;
     this.socket = undefined;
-    s?.close();
+    socket?.close();
   }
 
   /**
@@ -105,12 +111,7 @@ export class PushListener {
    */
   reconnect(): void {
     if (!this.started) return;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = undefined;
-    const old = this.socket;
-    // Let go of before it is closed, so that its `onclose` finds it is nobody's and schedules nothing.
-    this.socket = undefined;
-    old?.close();
+    this.letGo();
     this.attempt = 0;
     this.connect();
   }
@@ -126,9 +127,6 @@ export class PushListener {
     const socket = this.factory(this.options.url);
     this.socket = socket;
     let authed = false;
-    // A refusal frame decides what follows; the close behind it only confirms it, and must not
-    // schedule a second reconnect beside the one the refusal chose.
-    let decided = false;
 
     socket.onmessage = (ev) => {
       if (this.socket !== socket) return; // replaced by `reconnect`, and still talking
@@ -148,9 +146,9 @@ export class PushListener {
           return;
         }
         if (msg.error === 'refused') {
-          decided = true;
-          this.socket = undefined;
-          socket.close();
+          // The refusal decides what follows; the close behind it only confirms it, and must not
+          // schedule a second reconnect beside the one the refusal chose.
+          this.letGo();
           this.afterRefusal(msg.reason, token);
           return;
         }
@@ -162,7 +160,7 @@ export class PushListener {
 
     socket.onclose = (ev) => {
       // Refused, stopped or replaced: what follows is already decided.
-      if (decided || this.socket !== socket) return;
+      if (this.socket !== socket) return;
       this.socket = undefined;
       // The ordinary end of a socket's life, not a failure: a new token first, then a socket
       // that can use it — rather than a reconnect the server is bound to refuse.
