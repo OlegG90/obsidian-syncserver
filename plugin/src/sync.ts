@@ -8,16 +8,15 @@
  * (session.test.ts). The sequence has an owner now: unlock, one pass, render, with the
  * re-entry guard inside the module so every entry point shares it.
  *
- * Two entry points differ only in whether they may ask for the passphrase. A push
- * notification is a hint (docs/04): it must never prompt, and it yields to whatever is
- * already running, because that sync will see the change anyway. The manual command
- * prompts when locked and says so when a sync is already running.
+ * The entry points differ in whether they may ask for the passphrase, and in what they do when
+ * something else is running. A push notification is a hint (docs/04): it must never prompt, and it
+ * waits its turn. The manual command prompts when locked and says so when a sync is already running.
  *
  * Everything Obsidian is injected, so the module is testable where the plugin class is
  * not (sync.test.ts).
  */
 import type { PassOptions, SyncReport } from './engine/engine.js';
-import { eventSentence, priority, summary } from './engine/report.js';
+import { categories, eventSentence, priority, summary } from './engine/report.js';
 import type { SyncPhase } from './obsidian/status.js';
 import { exclusively, type Gate } from './gate.js';
 import { errorText } from './error-text.js';
@@ -53,11 +52,23 @@ export interface SyncCoordinator {
    * A pass nobody asked for: runs only with an open session and nothing else in flight, prompts for
    * nothing, and says nothing unless something moved or needs a person.
    *
-   * Three callers, and they are the same kind of caller: the change-notification socket (`push.ts`),
-   * the vault settling after a local edit (`local-changes.ts`), and accepting an invitation, whose
-   * folder only a pass brings down (`share-flow.ts`, #398).
+   * For a caller that loses nothing by being turned away: the vault settling after a local edit, which
+   * does its own waiting (`local-changes.ts`), and a device signed out, which any running pass is
+   * already finding out.
    */
   runIfIdle(): Promise<void>;
+  /**
+   * The server's side moved, or may have (`push.ts`): an unattended pass now, or as soon as whatever is
+   * running lets go.
+   *
+   * **A pass already running does not count as the answer.** It reads the server's tree once, at its
+   * start, and saves the cursor of that walk — so what arrived since is in neither, and a hint dropped
+   * here waited for the next one or for a button (issue #529). However many arrive meanwhile, one pass
+   * answers them all.
+   */
+  hint(): void;
+  /** The plugin is unloading: a hint still waiting must not start a pass beside the next copy of it. */
+  stop(): void;
   /**
    * An unattended pass, started now if one can be — and whether a pass is now running.
    *
@@ -82,10 +93,10 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
    * starts far more passes than a button ever did.
    */
   const pass = (attended: boolean, rescan = false): Promise<void> =>
-    // The shared gate: a second call — manual or a push hint — cannot slip past while the first
+    // The shared gate: a second call — manual or unattended — cannot slip past while the first
     // waits on the passphrase or the pass. It is the SAME gate the share and trash flows take, so a
-    // hint arriving mid-departure finds it held and yields instead of meeting interior names with no
-    // key. Turned away, only a pass somebody asked for says so.
+    // pass never runs mid-departure and meets interior names with no key. Turned away, only a pass
+    // somebody asked for says so.
     exclusively(
       deps.gate,
       A_SYNC,
@@ -137,7 +148,25 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
     } catch (e) {
       const message = errorText(e);
       deps.setPhase({ kind: 'failed', message, at: Date.now() });
-      deps.notify(`SyncServer: ${message}`, 10000);
+      tellStanding([message], 10000, attended);
+    }
+  };
+
+  /** What `tellStanding` said last, to tell news from a repeat. */
+  let standing = new Set<string>();
+
+  /**
+   * Say what may well still be true at the next pass: a file that keeps failing, a frozen account, a
+   * server that refuses.
+   *
+   * An unattended pass says it once. Every connection brings a pass, and every return to the app
+   * brings a connection, so the same file would otherwise interrupt the same person all day. A person
+   * who pressed the button is told every time, and the state stays on the ribbon throughout.
+   */
+  const tellStanding = (lines: string[], durationMs: number | undefined, attended: boolean): void => {
+    for (const line of lines) {
+      if (attended || !standing.has(line)) deps.notify(`SyncServer: ${line}`, durationMs);
+      standing.add(line);
     }
   };
 
@@ -148,16 +177,26 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
    * **A pass nobody asked for says nothing when nothing happened** (issue #238). Automatic syncing turns
    * one notice per press into one every time the vault settles, and "nothing changed" arriving all day
    * is how a person learns to dismiss the notices that matter. So the summary is skipped for an
-   * unattended pass with an empty summary — and only the summary. Errors, conflicts, quarantines and
-   * account states are told either way: those are the ones nothing else on screen would say, and a
-   * conflict arriving unasked is allowed precisely because it is still announced (D-124).
+   * unattended pass with an empty summary. Errors, conflicts, quarantines and account states are told
+   * either way, though not over and over (`tellStanding`): those are the ones nothing else on screen
+   * would say, and a conflict arriving unasked is allowed precisely because it is still announced
+   * (D-124).
    */
   const render = (report: SyncReport, announce: boolean): void => {
     const parts = summary(report);
     // The "saw nothing" reading is the report module's `empty` mood, not a re-derived check.
     const head = parts.length ? parts.join(', ') : priority(report) === 'empty' ? 'vault looks empty' : 'nothing changed';
-    if (announce || parts.length) deps.notify(`SyncServer: ${head} — ${report.scanned} local files seen.`);
-    for (const e of report.errors.slice(0, 5)) deps.notify(`SyncServer: ${e.path} — ${e.message}`, 10000);
+    const line = `${head} — ${report.scanned} local files seen.`;
+    // Counts of what did not happen are as standing as what they count; counts of movement are news.
+    const moved = categories(report).some((c) => c.kind !== 'failed' && c.kind !== 'unreadable');
+    const counted = parts.length && !moved ? [line] : [];
+    const errors = report.errors.slice(0, 5).map((e) => `${e.path} — ${e.message}`);
+    const events = report.events.map(eventSentence);
+    // What this pass no longer says is over, and is news again if it comes back.
+    standing = new Set([...counted, ...errors, ...events].filter((said) => standing.has(said)));
+    if (announce || moved) deps.notify(`SyncServer: ${line}`);
+    else tellStanding(counted, undefined, announce);
+    tellStanding(errors, 10000, announce);
     for (const c of report.conflicts.slice(0, 5)) {
       deps.notify(`SyncServer: conflict — ${c.path}\nyour copy: ${c.conflictPath}`, 15000);
     }
@@ -167,14 +206,34 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
     // Last, and held longest: these are the two things nothing else on any screen would tell
     // somebody who never opens the settings — that a share they are in is over, and that
     // their account has stopped accepting anything.
-    for (const e of report.events) deps.notify(`SyncServer: ${eventSentence(e)}`, 20000);
+    tellStanding(events, 20000, announce);
   };
+
+  let hinted = false;
+  let stopped = false;
+  const hint = (): void => {
+    if (stopped) return;
+    if (deps.gate.holding() !== undefined) hinted = true;
+    else void pass(false);
+  };
+  const unwatch = deps.gate.watch((holding) => {
+    if (holding !== undefined || !hinted) return;
+    hinted = false;
+    // Not in this tick: an operation may follow itself with a pass of its own the moment the gate is
+    // free, as a reset does, and that one is the person's. Asked again, the hint waits behind it.
+    setTimeout(hint, 0);
+  });
 
   return {
     run: (opts) => pass(true, opts?.rescan ?? false),
     // Never a rescan: an unattended pass is the cheap path, and reading every file because something
     // arrived — or because somebody saved a note — is the opposite of what makes it cheap.
     runIfIdle: () => pass(false),
+    hint,
+    stop: () => {
+      stopped = true;
+      unwatch();
+    },
     soon: () => {
       if (deps.sessionState() !== 'open') return false;
       const holding = deps.gate.holding();

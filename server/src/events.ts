@@ -55,8 +55,8 @@ export const openEventsHub = (db: Db): EventsHub => {
         if (devices.has(sub.deviceId)) sub.send({ vault_id: payload, head_rev: woken.headRev });
       }
     })().catch(() => {
-      // A failed fan-out is a missed hint, not data loss: the next sync finds the change
-      // anyway. Log and move on rather than let one notification take the process down.
+      // A failed fan-out is a missed hint, not data loss: the next pass finds the change,
+      // whatever starts it. Log and move on rather than let one notification take the process down.
       console.error('sync_vault fan-out failed', payload);
     });
   });

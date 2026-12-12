@@ -138,20 +138,78 @@ describe('the sync coordinator', () => {
     assert.equal(r.calls.pass, 1, 'the manual second run was refused');
     assert.ok(r.notices.some((m) => m.includes('Waiting for a sync')));
 
-    await sync.runIfIdle(); // push hint, during the pass
-    assert.equal(r.calls.pass, 1, 'the push hint was silently skipped');
+    await sync.runIfIdle(); // the vault settling, during the pass
+    assert.equal(r.calls.pass, 1, 'an unattended one was turned away silently');
 
     release(emptyReport());
     await first;
   });
 
-  it('a push hint never prompts for the passphrase', async () => {
+  it('a hint arriving mid-pass is answered by one more pass, however many arrive (issue #529)', async () => {
+    const releases: (() => void)[] = [];
+    const r = rig({
+      runPass: () => new Promise((resolve) => releases.push(() => resolve(emptyReport()))),
+    });
+    const sync = openSyncCoordinator(r.deps);
+
+    const first = sync.run();
+    sync.hint();
+    sync.hint();
+    assert.equal(releases.length, 1, 'it waits: one pass at a time');
+
+    releases[0]!();
+    await first;
+    await flush();
+    assert.equal(releases.length, 2, 'the running pass had already read the tree, so it is not the answer');
+
+    releases[1]!();
+    await flush();
+    assert.equal(releases.length, 2, 'and one pass answered both');
+    assert.equal(r.notices.length, 1, 'only the pass a person asked for says nothing changed');
+  });
+
+  it('a hint waits for any operation, not only a sync', async () => {
+    const r = rig();
+    const sync = openSyncCoordinator(r.deps);
+    assert.ok(r.deps.gate.tryBegin('sharing the folder'));
+    sync.hint();
+    await flush();
+    assert.equal(r.calls.pass, 0);
+    r.deps.gate.end();
+    await flush();
+    assert.equal(r.calls.pass, 1);
+  });
+
+  it('a waiting hint lets the operation start its own pass first, as a reset does', async () => {
+    const r = rig();
+    const sync = openSyncCoordinator(r.deps);
+    assert.ok(r.deps.gate.tryBegin('a reset'));
+    sync.hint();
+    r.deps.gate.end();
+    await sync.run();
+    assert.ok(!r.notices.some((m) => m.includes('Waiting for')), 'the upload was not turned away');
+    await flush();
+    assert.equal(r.calls.pass, 2, 'and the hint is still answered');
+  });
+
+  it('a hint waiting when the plugin unloads starts nothing', async () => {
+    const r = rig();
+    const sync = openSyncCoordinator(r.deps);
+    assert.ok(r.deps.gate.tryBegin('a sync'));
+    sync.hint();
+    sync.stop();
+    r.deps.gate.end();
+    await flush();
+    assert.equal(r.calls.pass, 0);
+  });
+
+  it('a hint to a locked session asks for nothing and says nothing', async () => {
     const r = rig();
     r.setState('locked');
-    const sync = openSyncCoordinator(r.deps);
-    await sync.runIfIdle();
-    assert.equal(r.calls.unlock, 0, 'no passphrase was asked');
-    assert.equal(r.calls.pass, 0, 'no pass ran');
+    openSyncCoordinator(r.deps).hint();
+    await flush();
+    assert.equal(r.calls.unlock, 0);
+    assert.deepEqual([r.phases, r.notices], [[], []]);
   });
 
   it('the manual path prompts when locked and then runs', async () => {
@@ -226,7 +284,7 @@ describe('the sync coordinator', () => {
 
     // Hold the gate with a slow share operation, then try to sync.
     const sharing = share.share('Team');
-    await sync.runIfIdle(); // push hint mid-operation
+    await sync.runIfIdle(); // the vault settling mid-operation
     assert.equal(r.calls.pass, 0, 'the sync yielded to the operation in flight');
 
     releaseShare();
@@ -298,6 +356,37 @@ describe('an unattended pass and its silences', () => {
     assert.ok(r.notices.some((m) => m.includes('note (conflict).md')), 'a conflict is told (D-124)');
     assert.ok(r.notices.some((m) => m.includes('the disk refused it')), 'so is a file that failed');
     assert.ok(r.notices.some((m) => m.toLowerCase().includes('limit')), 'so is an account that stopped accepting');
+  });
+
+  it('tells a file that keeps failing once, and again when it comes back (issue #529)', async () => {
+    const broken = emptyReport({ errors: [{ path: 'a.md', message: 'too large' }] });
+    let report = broken;
+    const r = rig({ runPass: async () => report });
+    const sync = openSyncCoordinator(r.deps);
+    const told = () => r.notices.filter((m) => m.includes('a.md')).length;
+
+    await sync.runIfIdle();
+    const first = r.notices.length;
+    await sync.runIfIdle();
+    assert.equal(r.notices.length, first, 'nor is the count of what failed');
+    assert.equal(told(), 1, 'every reconnect brings a pass, and this is not news to anybody');
+
+    await sync.run();
+    assert.equal(told(), 2, 'a person who pressed the button is told');
+
+    report = emptyReport();
+    await sync.runIfIdle();
+    report = broken;
+    await sync.runIfIdle();
+    assert.equal(told(), 3, 'broken again is news again');
+  });
+
+  it('tells a pass that keeps failing the same way once', async () => {
+    const r = rig({ runPass: async () => { throw new Error('over_quota'); } });
+    const sync = openSyncCoordinator(r.deps);
+    await sync.runIfIdle();
+    await sync.runIfIdle();
+    assert.equal(r.notices.length, 1);
   });
 
   it('says what it did when a person pressed it, even if that is nothing', async () => {

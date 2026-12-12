@@ -704,19 +704,21 @@ the edit made a second after it fired.
 
 **Nothing starts while an operation is already running**, which is what makes the client's own writes
 harmless. A pull writes files, those writes raise the same events, and a pass that could start on them
-would wake the client in a loop. The quiet period restarts instead, so what follows a pass is at most
-one more — and that one reads the files the pull just wrote, which is the read the incremental pass
+would wake the client in a loop. The quiet period restarts instead, so what it starts after a pass is at
+most one more — and that one reads the files the pull just wrote, which is the read the incremental pass
 defers to exactly there (#237).
 
 **An unattended pass that moved nothing says nothing.** Errors, conflicts, quarantines and account
-states are still told: those are the ones no other surface would mention.
+states are still told: those are the ones no other surface would mention. What is still true at the next
+unattended pass, such as a file that keeps failing or a frozen account, is not told again until it stops
+and returns; a pass somebody asked for always tells it.
 
 ## Change notifications
 
 A device learns that another device wrote, so that it can stop waiting for the user to press the sync
 button. What is pushed is the **fact that something changed**, nothing about what changed: no content, no
 name, no delta — just `{vault_id, head_rev}`. Everything else happens through the ordinary sync cycle
-above, which is why a lost or late notification costs nothing. This is not the "push" the design rejects
+above, which is why a lost or late notification costs time and never data. This is not the "push" the design rejects
 for user-facing facts ([02](02-architecture.md)): an invitation or a membership change must live in a list
 the user consults, because a message that never arrives is a fact that is lost. A change notification has
 no such burden — the fact lives in the delta, and the client's next sync finds it whether the
@@ -773,11 +775,27 @@ else — no network, a timeout, a `503` — says nothing about the token: the cl
 reconnects on backoff, since a channel that gave up on a moment's outage would stay silent until the vault
 was next unlocked.
 
-**The client treats a notification as a hint, not an order.** It wakes and runs `syncNow` — and skips if a
-sync is already running, because that sync will see the change anyway. Reconnect uses backoff. iOS has no
-background execution ([02](02-architecture.md)), so on a phone the notification only shortens the wait
-while the app is open. If the server has no WebSocket support or the proxy does not upgrade, the button
-still works; the notification channel is an optimisation, not a requirement of the protocol.
+**The client treats a notification as a hint, not an order.** It wakes and runs one unattended pass: one
+that never asks for the passphrase, and says nothing when nothing moved. If an operation is running, the
+hint waits for it to finish, and one pass answers however many arrived meanwhile. A running sync is not the
+answer by itself: it reads the server's tree once, at its start, and the cursor it saves is that walk's.
+
+**Every accepted connection is a hint too.** A revision is announced once, to whoever is connected, and no
+timer comes round for what was missed. So the moment the server answers `ok` the client runs the same pass:
+after a drop, after a server restart, after the session was unlocked by something other than a sync. The
+server ends every connection with its access token, so a client left open also gets a pass that often.
+
+**A device hears its own writes too**, so a pass that pushed is followed by one more, which has nothing to
+send and ends there. It walks the tree at the new cursor, which the next pass would have had to do.
+
+**A connection is replaced when it cannot be believed.** When the app returns to the foreground or the
+network comes back, the client opens a new socket without waiting for the old one to fail. A suspended
+phone finds its socket still open and deaf, and a browser `WebSocket` offers no ping to ask it with.
+Any other reconnect uses backoff.
+
+iOS has no background execution ([02](02-architecture.md)), so on a phone changes arrive while the app is
+open and when it is opened again. If the server has no WebSocket support or the proxy does not upgrade, the
+button still works; the notification channel is an optimisation, not a requirement of the protocol.
 
 ## Conflicts
 

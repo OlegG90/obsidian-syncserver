@@ -24,7 +24,7 @@
  * **Nothing starts while an operation is running**, and that is what makes the engine's own writes
  * harmless. A pull writes files, those writes raise the same events, and if a pass could start on them
  * the plugin would wake itself in a loop. Instead the quiet period restarts for as long as the gate is
- * held, so what follows a pass is at most one more pass — which reads the files that pass pulled, the
+ * held, so what this starts after a pass is at most one more — which reads the files that pass pulled, the
  * read #237 defers to exactly here, and finds nothing to send.
  *
  * The timer is injected for the same reason the transport and the socket are: a test that waited five

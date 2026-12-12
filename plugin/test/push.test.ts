@@ -125,6 +125,7 @@ describe('PushListener', () => {
     assert.deepEqual(socket.sent, [JSON.stringify({ token: 'access-1' })], 'the token is the first message');
 
     socket.receive(JSON.stringify({ status: 'ok' }));
+    state.notified.length = 0; // being accepted asks for a sync of its own, below
     socket.receive(JSON.stringify({ vault_id: 'vault-1', head_rev: 5 }));
     socket.receive(JSON.stringify({ vault_id: 'vault-2', head_rev: 3 }));
 
@@ -140,6 +141,65 @@ describe('PushListener', () => {
     socket.receive(JSON.stringify({ vault_id: 'vault-1', head_rev: 5 })); // before auth
     assert.deepEqual(state.notified, [], 'nothing before auth');
     await listener.stop();
+  });
+
+  it('asks for a sync on every connection, for what moved while there was none (issue #529)', async () => {
+    const { listener, sockets, state } = makeListener({ delays: [1] });
+    listener.start();
+    sockets[0]!.open();
+    assert.equal(state.notified.length, 0, 'not before the server accepts it');
+    sockets[0]!.receive(ok);
+    assert.equal(state.notified.length, 1, 'a session unlocked from a screen has pulled nothing yet');
+
+    sockets[0]!.serverClose(1006);
+    await sleep(20);
+    sockets[1]!.open();
+    sockets[1]!.receive(ok);
+    assert.equal(state.notified.length, 2, 'and a revision made in between was announced to nobody');
+    await listener.stop();
+  });
+
+  it('replaces a socket that still looks open when the app comes back (issue #529)', async () => {
+    const { listener, sockets, state } = makeListener({ delays: [1] });
+    listener.start();
+    sockets[0]!.open();
+    sockets[0]!.receive(ok);
+    state.notified.length = 0;
+
+    listener.reconnect();
+    assert.equal(sockets.length, 2, 'at once, not on a backoff');
+    assert.equal(sockets[0]!.closed, true);
+    sockets[0]!.receive(JSON.stringify({ vault_id: 'vault-1', head_rev: 5 }));
+    assert.deepEqual(state.notified, [], 'the old one is not listened to');
+
+    sockets[1]!.open();
+    sockets[1]!.receive(ok);
+    assert.equal(state.notified.length, 1, 'being accepted brings the sync');
+    await sleep(20);
+    assert.equal(sockets.length, 2, 'and the close of the old one starts no third');
+    await listener.stop();
+  });
+
+  it('keeps one socket when the app comes back during a token refresh', async () => {
+    const { listener, sockets } = makeListener({ delays: [1] });
+    listener.start();
+    sockets[0]!.open();
+    sockets[0]!.receive(ok);
+    sockets[0]!.serverClose(4004); // a refresh is now on its way, and a reconnect behind it
+    listener.reconnect();
+    await sleep(20);
+    assert.equal(sockets.length, 2);
+    await listener.stop();
+  });
+
+  it('opens nothing when the app comes back to a listener that has stopped', async () => {
+    const { listener, sockets } = makeListener();
+    listener.reconnect();
+    assert.equal(sockets.length, 0, 'never started');
+    listener.start();
+    await listener.stop();
+    listener.reconnect();
+    assert.equal(sockets.length, 1, 'and not after a stop');
   });
 
   it('refreshes and reconnects on a refused token instead of retrying it', async () => {

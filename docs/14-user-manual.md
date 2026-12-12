@@ -143,12 +143,13 @@ You can also start one yourself, at any time:
 - **Sync now** in the command palette.
 
 Changes **coming the other way** arrive on their own too — another of your devices saving a note, or a
-shared folder moving. There is no timer anywhere in this; it is a live connection, so the change arrives
-rather than being waited for.
+shared folder moving. It is a live connection, so the change arrives rather than being waited for. Whatever moved while there was no connection is fetched when there is one
+again: when the network returns, and when you come back to Obsidian. These syncs go both ways, so they also
+send what you changed here, even with *Sync after local changes* off.
 
 **A sync that moved nothing says nothing.** You will not get a notice every few minutes telling you
 there was nothing to do. Anything that needs you — a conflict, a file that failed, an account over its
-limit — is still said, and the sync state is always on the ribbon icon.
+limit — is still said, once, and the sync state is always on the ribbon icon.
 
 ### When a sync misses a change you know you made
 
@@ -166,8 +167,8 @@ after ordinary editing, and you never need it after a restore *of the server* �
 everything on the pass that follows one.
 
 **But only while this session is unlocked.** A change arriving in the background must never pop up a
-passphrase prompt, so if the vault is locked the hint is ignored and nothing is pulled until you sync
-yourself. That is the answer to "my laptop saved an hour ago and this device still has not seen it".
+passphrase prompt, so if the vault is locked the hint is ignored and nothing is pulled until you unlock
+it. That is the answer to "my laptop saved an hour ago and this device still has not seen it".
 
 The passphrase is asked for **once per session** — the first time something needs your keys after Obsidian
 starts: a sync you run, or opening the SyncServer window or its settings.
