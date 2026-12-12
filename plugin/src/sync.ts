@@ -21,18 +21,18 @@ import { eventSentence, priority, summary } from './engine/report.js';
 import type { SyncPhase } from './obsidian/status.js';
 import { exclusively, type Gate } from './gate.js';
 import { errorText } from './error-text.js';
+import type { Unlock } from './unlock.js';
 
 export interface SyncCoordinatorDeps {
   /** The one gate every operation family shares — one operation at a time, across all of them. */
   gate: Gate;
   /** `'none'` before a connection exists, otherwise the session's own state. */
   sessionState(): 'none' | 'locked' | 'open';
-  /** Unlock with the passphrase. False means refused; a thrown error is a failed pass. */
-  unlock(passphrase: string): Promise<boolean>;
-  /** Ask for the passphrase; undefined means dismissed. Never called without permission to prompt. */
-  askPassphrase(): Promise<string | undefined>;
-  /** Throws `UnreachableError` when the server does not answer — asked before the passphrase (#440). */
-  reachable(): Promise<void>;
+  /**
+   * Open the session, asking for the passphrase (`unlock.ts`). False means dismissed; a thrown error is
+   * a failed pass. Never called without permission to prompt.
+   */
+  unlock: Unlock;
   /**
    * Run one engine pass. Called only with an open session.
    *
@@ -113,12 +113,7 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
         // edit would be the same spam by another name. What a person needs to know is that the sync
         // is locked, which is on the ribbon; what they do about it is unlock, which starts a pass.
         if (!attended) return;
-        // Offline, the prompt and the unlock behind it can only end in "cannot be reached" — after a
-        // passphrase typed for nothing and a second of Argon2id on the thread that draws the window.
-        await deps.reachable();
-        const passphrase = await deps.askPassphrase();
-        if (!passphrase) return; // dismissed
-        if (!(await deps.unlock(passphrase))) return; // refused
+        if (!(await deps.unlock())) return; // dismissed
       }
       /**
        * The pass reports its own progress, and the phase carries it (#319).

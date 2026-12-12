@@ -47,6 +47,7 @@ import { acceptInto, inviteFrom, leaveFrom, shareFrom, type VaultShareDeps } fro
 import { openSyncCoordinator, type SyncCoordinator } from './sync.js';
 import { openAccountAsks, type AccountAsks } from './account-asks.js';
 import { openGate } from './gate.js';
+import { openUnlock } from './unlock.js';
 import { openPassNotice, type PassNotice } from './pass-notice.js';
 import { openSessionHold, type SessionHold } from './session-hold.js';
 import { openPairingView, type PairingView } from './obsidian/pairing-view.js';
@@ -177,12 +178,16 @@ export default class SyncServerPlugin extends Plugin {
   /** The glanceable surface that renders on a phone, which the status bar does not. */
   private ribbon: HTMLElement | undefined;
   private push: PushListener | undefined;
-  /** The sync coordinator (sync.ts) — owns unlock → one pass → render, and the re-entry guard. */
+  /** The sync coordinator (sync.ts) — owns the order unlock → one pass → render, and the re-entry guard. */
   private sync: SyncCoordinator | undefined;
   /** The quiet period after a local edit — see `local-changes.ts` (#238). */
   private localChanges: LocalChangeWatcher | undefined;
-  /** One unlock in flight at a time, so a screen that asks for three things asks once. */
-  private unlocking: Promise<Session> | undefined;
+  /** The one way the passphrase is asked for (`unlock.ts`), shared by the sync and every screen. */
+  private readonly unlock = openUnlock({
+    reachable: () => new SyncClient(this.sess!.connection.serverUrl, this.transport).reachable(),
+    askPassphrase: () => askPassphrase(this.app),
+    open: (passphrase) => this.openWith(passphrase),
+  });
   /** One operation at a time across sync, sharing and the trash — created once, shared by all three. */
   private gate = openGate();
   /**
@@ -267,9 +272,7 @@ export default class SyncServerPlugin extends Plugin {
     this.sync = openSyncCoordinator({
       gate: this.gate,
       sessionState: () => (this.sess ? this.sess.state : 'none'),
-      unlock: async (passphrase) => (await this.sess!.open(passphrase)) === 'open',
-      askPassphrase: () => askPassphrase(this.app),
-      reachable: () => new SyncClient(this.sess!.connection.serverUrl, this.transport).reachable(),
+      unlock: this.unlock,
       runPass: async (opts) => {
         // `sess.use` and not `withVault`: a pass runs on an already-open session and must never be the
         // thing that asks for the passphrase — `withVault` goes through `unlocked()`, which would put a
@@ -947,25 +950,12 @@ export default class SyncServerPlugin extends Plugin {
   private async unlocked(): Promise<Session> {
     if (!this.sess) throw new Error('this vault is not connected');
     if (this.sess.state !== 'locked') return this.sess;
-
-    // **One question, however many callers.** A screen fills itself in from several places
-    // at once — the settings tab asks for the shares, the trash and the usage without
-    // waiting for any of them — and each would find the session locked, because Argon2id
-    // takes about a second and the state does not move until it finishes. A live walk met
-    // that as three passphrase prompts to open one page. `SyncClient` already solves the
-    // same shape for token refresh; this is that, for the unlock.
-    this.unlocking ??= this.askAndOpen().finally(() => {
-      this.unlocking = undefined;
-    });
-    return this.unlocking;
+    if (!(await this.unlock())) throw new Error('the passphrase is needed to open this account');
+    return this.sess;
   }
 
-  /** The question itself, held by `unlocked` so that concurrent callers share one asking. */
-  private async askAndOpen(): Promise<Session> {
-    // Before the question, for the reason the sync coordinator asks first (#440).
-    await new SyncClient(this.sess!.connection.serverUrl, this.transport).reachable();
-    const passphrase = await askPassphrase(this.app);
-    if (!passphrase) throw new Error('the passphrase is needed to open this account');
+  /** What opening the session takes here, once the passphrase is known. */
+  private async openWith(passphrase: string): Promise<void> {
     if ((await this.sess!.open(passphrase)) !== 'open') throw new Error('that passphrase does not open this account');
     // The screen still said "locked", which stopped being true a line ago.
     this.setPhase({ kind: 'idle' });
@@ -973,7 +963,6 @@ export default class SyncServerPlugin extends Plugin {
     // once (#356). Not awaited and allowed to fail: a name is not worth delaying an unlock over, and the
     // next unlock asks again.
     void this.sess!.use((h) => nameIfUnnamed(h.client, deviceLabel())).catch(() => undefined);
-    return this.sess!;
   }
 
   /** The vault adapter over this Obsidian vault — what a binding hands the engine, and what history reads through. */

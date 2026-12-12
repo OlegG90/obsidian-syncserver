@@ -101,7 +101,7 @@ export class SyncServerSettings extends PluginSettingTab {
         list.createEl('dd', { text: value });
       }
       options.createEl('p', {
-        text: 'The passphrase is not stored. It is asked for once per session, the first time a sync runs.',
+        text: 'The passphrase is not stored. It is asked for once per session, the first time something needs your keys.',
       });
 
       // Editable, because moving an address is an ordinary thing to do and nothing else in
