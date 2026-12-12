@@ -37,7 +37,7 @@ const rig = (over: Partial<SyncCoordinatorDeps> = {}) => {
   const phases: unknown[] = [];
   const notices: string[] = [];
   let state: 'none' | 'locked' | 'open' = 'open';
-  const calls = { unlock: 0, ask: 0, pass: 0 };
+  const calls = { unlock: 0, pass: 0 };
   const deps: SyncCoordinatorDeps = {
     gate: openGate(),
     sessionState: () => state,
@@ -45,11 +45,6 @@ const rig = (over: Partial<SyncCoordinatorDeps> = {}) => {
       calls.unlock++;
       return true;
     },
-    askPassphrase: async () => {
-      calls.ask++;
-      return 'phrase';
-    },
-    reachable: async () => {},
     runPass: async () => {
       calls.pass++;
       return emptyReport();
@@ -90,7 +85,7 @@ describe('a pass asked for by somebody who has to say so (#405)', () => {
     const r = rig();
     r.setState('locked');
     assert.equal(openSyncCoordinator(r.deps).soon(), false);
-    assert.equal(r.calls.ask, 0);
+    assert.equal(r.calls.unlock, 0);
   });
 
   it('says no when another operation holds the gate', () => {
@@ -213,7 +208,7 @@ describe('the sync coordinator', () => {
     r.setState('locked');
     openSyncCoordinator(r.deps).hint();
     await flush();
-    assert.equal(r.calls.ask, 0);
+    assert.equal(r.calls.unlock, 0);
     assert.deepEqual([r.phases, r.notices], [[], []]);
   });
 
@@ -222,17 +217,15 @@ describe('the sync coordinator', () => {
     r.setState('locked');
     const sync = openSyncCoordinator(r.deps);
     await sync.run();
-    assert.equal(r.calls.ask, 1);
     assert.equal(r.calls.unlock, 1);
     assert.equal(r.calls.pass, 1);
   });
 
   it('a dismissed passphrase runs nothing', async () => {
-    const r = rig({ askPassphrase: async () => undefined });
+    const r = rig({ unlock: async () => false });
     r.setState('locked');
     const sync = openSyncCoordinator(r.deps);
     await sync.run();
-    assert.equal(r.calls.unlock, 0);
     assert.equal(r.calls.pass, 0);
     assert.deepEqual(r.phases, [], 'no phase was set');
   });
@@ -247,24 +240,6 @@ describe('the sync coordinator', () => {
     const failed = r.phases.at(-1) as { kind: string; message: string };
     assert.equal(failed.kind, 'failed');
     assert.equal(failed.message, 'wrong passphrase');
-  });
-
-  it('asks nothing while the server cannot be reached, and says that instead (#440)', async () => {
-    const r = rig({
-      reachable: async () => {
-        throw new Error('the server at http://sync.example:8287 cannot be reached — no network, or the server is not running');
-      },
-    });
-    r.setState('locked');
-    const sync = openSyncCoordinator(r.deps);
-    await sync.run();
-    assert.equal(r.calls.ask, 0, 'no passphrase typed for nothing');
-    assert.equal(r.calls.unlock, 0, 'and no Argon2id run for nothing');
-    const failed = r.phases.at(-1) as { kind: string; message: string };
-    assert.equal(failed.kind, 'failed');
-    assert.match(failed.message, /cannot be reached/);
-    await sync.run();
-    assert.equal(r.calls.ask, 0, 'and the next attempt is just as cheap');
   });
 
   it('says so when there is no connection yet', async () => {
@@ -350,7 +325,7 @@ describe('an unattended pass and its silences', () => {
     await sync.runIfIdle();
 
     assert.deepEqual(r.notices, [], 'the phase says `locked` on every surface that renders one');
-    assert.equal(r.calls.ask, 0, 'and a background pass must never put a prompt in front of somebody');
+    assert.equal(r.calls.unlock, 0, 'and a background pass must never put a prompt in front of somebody');
     assert.equal(r.calls.pass, 0);
   });
 

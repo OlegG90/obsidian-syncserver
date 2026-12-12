@@ -168,6 +168,12 @@ diagram's components are roles, each played by a module or a few; it names none 
 the lifecycle `main.ts` used to hold in pieces, and it is what makes the passphrase-to-keys wiring testable
 without launching an editor.
 
+**The passphrase is asked for by one thing, however many need the answer.** A sync and any number of screens
+can find the session locked at the same moment; there is one unlock in flight for the whole plugin, and
+whoever comes second waits for the question already on screen. It covers everything from the reachability
+check to the login's answer, because the session is locked for all of it. Dismissing the question, or
+answering it wrongly, is the answer for everybody who was waiting.
+
 ## Deployment
 
 ```mermaid
