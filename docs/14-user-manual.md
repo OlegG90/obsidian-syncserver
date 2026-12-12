@@ -169,7 +169,8 @@ everything on the pass that follows one.
 passphrase prompt, so if the vault is locked the hint is ignored and nothing is pulled until you sync
 yourself. That is the answer to "my laptop saved an hour ago and this device still has not seen it".
 
-The passphrase is asked for **once per session** — the first time a sync runs after Obsidian starts.
+The passphrase is asked for **once per session** — the first time something needs your keys after Obsidian
+starts: a sync you run, or opening the SyncServer window or its settings.
 Nothing is written down; closing Obsidian forgets it. To forget it sooner, run **Forget the passphrase
 until next unlock** from the command palette.
 
