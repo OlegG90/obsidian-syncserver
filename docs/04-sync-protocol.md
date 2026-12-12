@@ -773,11 +773,23 @@ else — no network, a timeout, a `503` — says nothing about the token: the cl
 reconnects on backoff, since a channel that gave up on a moment's outage would stay silent until the vault
 was next unlocked.
 
-**The client treats a notification as a hint, not an order.** It wakes and runs `syncNow` — and skips if a
-sync is already running, because that sync will see the change anyway. Reconnect uses backoff. iOS has no
-background execution ([02](02-architecture.md)), so on a phone the notification only shortens the wait
-while the app is open. If the server has no WebSocket support or the proxy does not upgrade, the button
-still works; the notification channel is an optimisation, not a requirement of the protocol.
+**The client treats a notification as a hint, not an order.** It wakes and runs one unattended pass: one
+that never asks for the passphrase, and says nothing when nothing moved. If an operation is running, the
+hint waits for it to finish, and one pass answers however many arrived meanwhile. A running sync is not the
+answer by itself: it reads the server's tree once, at its start, and the cursor it saves is that walk's.
+
+**Every accepted connection is a hint too.** A revision is announced once, to whoever is connected, and no
+timer comes round for what was missed. So the moment the server answers `ok` the client runs the same pass:
+after a drop, after a server restart, after the session was unlocked by something other than a sync.
+
+**A connection is replaced when it cannot be believed.** When the app returns to the foreground or the
+network comes back, the client opens a new socket without waiting for the old one to fail. A suspended
+phone finds its socket still open and deaf, and a browser `WebSocket` offers no ping to ask it with.
+Any other reconnect uses backoff.
+
+iOS has no background execution ([02](02-architecture.md)), so on a phone changes arrive while the app is
+open and when it is opened again. If the server has no WebSocket support or the proxy does not upgrade, the
+button still works; the notification channel is an optimisation, not a requirement of the protocol.
 
 ## Conflicts
 

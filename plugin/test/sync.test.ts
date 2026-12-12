@@ -159,6 +159,50 @@ describe('the sync coordinator', () => {
     assert.equal(r.calls.pass, 0, 'no pass ran');
   });
 
+  it('a hint arriving mid-pass is answered by one more pass, however many arrive (issue #529)', async () => {
+    const releases: (() => void)[] = [];
+    const r = rig({
+      runPass: () => new Promise((resolve) => releases.push(() => resolve(emptyReport()))),
+    });
+    const sync = openSyncCoordinator(r.deps);
+
+    const first = sync.run();
+    sync.hint();
+    sync.hint();
+    assert.equal(releases.length, 1, 'it waits: one pass at a time');
+
+    releases[0]!();
+    await first;
+    await flush();
+    assert.equal(releases.length, 2, 'the running pass had already read the tree, so it is not the answer');
+
+    releases[1]!();
+    await flush();
+    assert.equal(releases.length, 2, 'and one pass answered both');
+    assert.equal(r.notices.length, 1, 'only the pass a person asked for says nothing changed');
+  });
+
+  it('a hint waits for any operation, not only a sync', async () => {
+    const r = rig();
+    const sync = openSyncCoordinator(r.deps);
+    assert.ok(r.deps.gate.tryBegin('sharing the folder'));
+    sync.hint();
+    await flush();
+    assert.equal(r.calls.pass, 0);
+    r.deps.gate.end();
+    await flush();
+    assert.equal(r.calls.pass, 1);
+  });
+
+  it('a hint to a locked session asks for nothing and says nothing', async () => {
+    const r = rig();
+    r.setState('locked');
+    openSyncCoordinator(r.deps).hint();
+    await flush();
+    assert.equal(r.calls.ask, 0);
+    assert.deepEqual([r.phases, r.notices], [[], []]);
+  });
+
   it('the manual path prompts when locked and then runs', async () => {
     const r = rig();
     r.setState('locked');

@@ -144,7 +144,8 @@ You can also start one yourself, at any time:
 
 Changes **coming the other way** arrive on their own too — another of your devices saving a note, or a
 shared folder moving. There is no timer anywhere in this; it is a live connection, so the change arrives
-rather than being waited for.
+rather than being waited for. Whatever moved while there was no connection is fetched when there is one
+again: when the network returns, and on a phone when you come back to Obsidian.
 
 **A sync that moved nothing says nothing.** You will not get a notice every few minutes telling you
 there was nothing to do. Anything that needs you — a conflict, a file that failed, an account over its
@@ -166,8 +167,8 @@ after ordinary editing, and you never need it after a restore *of the server* �
 everything on the pass that follows one.
 
 **But only while this session is unlocked.** A change arriving in the background must never pop up a
-passphrase prompt, so if the vault is locked the hint is ignored and nothing is pulled until you sync
-yourself. That is the answer to "my laptop saved an hour ago and this device still has not seen it".
+passphrase prompt, so if the vault is locked the hint is ignored and nothing is pulled until you unlock
+it. That is the answer to "my laptop saved an hour ago and this device still has not seen it".
 
 The passphrase is asked for **once per session** — the first time a sync runs after Obsidian starts.
 Nothing is written down; closing Obsidian forgets it. To forget it sooner, run **Forget the passphrase

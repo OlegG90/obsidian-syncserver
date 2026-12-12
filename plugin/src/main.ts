@@ -332,6 +332,14 @@ export default class SyncServerPlugin extends Plugin {
     );
     this.paintUnseen();
 
+    // The two moments the change-notification socket cannot be trusted to still be there (issue #529):
+    // a phone suspends the app without closing it, and a network that went away took the socket along
+    // without telling either end.
+    this.registerDomEvent(document, 'visibilitychange', () => {
+      if (document.visibilityState === 'visible') this.push?.reconnect();
+    });
+    this.registerDomEvent(window, 'online', () => this.push?.reconnect());
+
     // Desktop only — Obsidian does not render a status bar on a phone (docs/02), which is
     // exactly why the same state is a command as well, and not only here.
     this.statusBar = this.addStatusBarItem();
@@ -706,9 +714,8 @@ export default class SyncServerPlugin extends Plugin {
 
   /**
    * Open the change-notification channel (docs/04): the server tells this device when the
-   * vault gained a revision, so the user does not have to press the button. A hint, not an
-   * order — a lost or late notification costs nothing, because the next sync finds the
-   * change anyway. It connects once the session is unlocked; until then it waits.
+   * vault gained a revision, so the user does not have to press the button. It connects once
+   * the session is unlocked; until then it waits.
    */
   private startPush(): void {
     const conn = this.data.connection;
@@ -721,12 +728,7 @@ export default class SyncServerPlugin extends Plugin {
       refresh: () => this.sess?.refreshAccessToken() ?? Promise.resolve('unavailable'),
       // A device signed out reaches the user through the sync that meets its `401` (docs/04).
       onSignedOut: () => void this.sync?.runIfIdle(),
-      onNotify: () => {
-        // A hint: the coordinator's `runIfIdle` skips when locked (a background hint must
-        // not prompt for the passphrase) and when a sync is already running (it will see
-        // the change anyway).
-        void this.sync?.runIfIdle();
-      },
+      onNotify: () => this.sync?.hint(),
     });
     this.push.start();
   }

@@ -8,10 +8,9 @@
  * (session.test.ts). The sequence has an owner now: unlock, one pass, render, with the
  * re-entry guard inside the module so every entry point shares it.
  *
- * Two entry points differ only in whether they may ask for the passphrase. A push
- * notification is a hint (docs/04): it must never prompt, and it yields to whatever is
- * already running, because that sync will see the change anyway. The manual command
- * prompts when locked and says so when a sync is already running.
+ * The entry points differ in whether they may ask for the passphrase, and in what they do when
+ * something else is running. A push notification is a hint (docs/04): it must never prompt, and it
+ * waits its turn. The manual command prompts when locked and says so when a sync is already running.
  *
  * Everything Obsidian is injected, so the module is testable where the plugin class is
  * not (sync.test.ts).
@@ -53,11 +52,21 @@ export interface SyncCoordinator {
    * A pass nobody asked for: runs only with an open session and nothing else in flight, prompts for
    * nothing, and says nothing unless something moved or needs a person.
    *
-   * Three callers, and they are the same kind of caller: the change-notification socket (`push.ts`),
-   * the vault settling after a local edit (`local-changes.ts`), and accepting an invitation, whose
-   * folder only a pass brings down (`share-flow.ts`, #398).
+   * For a caller that loses nothing by being turned away: the vault settling after a local edit, which
+   * does its own waiting (`local-changes.ts`), and a device signed out, which any running pass is
+   * already finding out.
    */
   runIfIdle(): Promise<void>;
+  /**
+   * The server's side moved, or may have (`push.ts`): an unattended pass now, or as soon as whatever is
+   * running lets go.
+   *
+   * **A pass already running does not count as the answer.** It reads the server's tree once, at its
+   * start, and saves the cursor of that walk — so what arrived since is in neither, and a hint dropped
+   * here waited for the next one or for a button (issue #529). However many arrive meanwhile, one pass
+   * answers them all.
+   */
+  hint(): void;
   /**
    * An unattended pass, started now if one can be — and whether a pass is now running.
    *
@@ -175,11 +184,23 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
     for (const e of report.events) deps.notify(`SyncServer: ${eventSentence(e)}`, 20000);
   };
 
+  let hinted = false;
+  // For the life of the plugin, as the gate itself is: there is one of each, and no moment to let go.
+  deps.gate.watch((holding) => {
+    if (holding !== undefined || !hinted) return;
+    hinted = false;
+    void pass(false);
+  });
+
   return {
     run: (opts) => pass(true, opts?.rescan ?? false),
     // Never a rescan: an unattended pass is the cheap path, and reading every file because something
     // arrived — or because somebody saved a note — is the opposite of what makes it cheap.
     runIfIdle: () => pass(false),
+    hint: () => {
+      if (deps.gate.holding() !== undefined) hinted = true;
+      else void pass(false);
+    },
     soon: () => {
       if (deps.sessionState() !== 'open') return false;
       const holding = deps.gate.holding();

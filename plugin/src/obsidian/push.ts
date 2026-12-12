@@ -2,10 +2,10 @@
  * The change-notification listener (docs/04): wake the plugin when a vault we sync gains a
  * revision, so the user does not have to press the button.
  *
- * This is a hint, not an order — a lost or late notification costs nothing, because the
- * ordinary sync cycle would find the change anyway. That is why the reconnect logic is
- * allowed to be simple: the worst case of a failed channel is the pre-push behaviour, not
- * data loss.
+ * This is a hint, not an order: what it loses is time, never data. But nothing else comes round
+ * to find what it lost — there is no timer — so the channel makes up for its own silences. Every
+ * connection the server accepts asks for a sync, because whatever moved while there was none was
+ * announced to nobody (issue #529). That is what lets the reconnect logic stay simple.
  *
  * The socket is injectable (`socketFactory`) for the same reason the transport is: inside
  * Obsidian it is the browser `WebSocket`, in the tests it is a fake. The token comes from a
@@ -42,7 +42,10 @@ export interface PushListenerOptions {
   tokenSource: () => string | undefined;
   /** Refresh the token (the connection lives as long as the access token does). */
   refresh: () => Promise<RefreshOutcome>;
-  /** Called when a notification names our vault. */
+  /**
+   * Called when our vault moved, or may have: a notification names it, or a connection was just
+   * accepted and nobody can say what it missed.
+   */
   onNotify: (vaultId: string) => void;
   /**
    * Called once, as the listener stops, when the server will not let this device in again:
@@ -92,6 +95,26 @@ export class PushListener {
     s?.close();
   }
 
+  /**
+   * Replace the connection now, whatever state it seems to be in.
+   *
+   * For the moments a socket cannot be believed: the app is back from the background, or the network
+   * is back. A suspended phone finds its socket still `OPEN` and hears nothing on it, and there is no
+   * asking — a browser `WebSocket` cannot ping. A new one costs a handshake, and being accepted
+   * brings the sync with it.
+   */
+  reconnect(): void {
+    if (!this.started) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    const old = this.socket;
+    // Let go of before it is closed, so that its `onclose` finds it is nobody's and schedules nothing.
+    this.socket = undefined;
+    old?.close();
+    this.attempt = 0;
+    this.connect();
+  }
+
   private connect(): void {
     if (this.stopped) return;
     const token = this.options.tokenSource();
@@ -108,6 +131,7 @@ export class PushListener {
     let decided = false;
 
     socket.onmessage = (ev) => {
+      if (this.socket !== socket) return; // replaced by `reconnect`, and still talking
       const text = String(ev.data);
       let msg: { status?: string; error?: string; reason?: EventsRefusal; vault_id?: string };
       try {
@@ -120,10 +144,12 @@ export class PushListener {
         if (msg.status === 'ok') {
           authed = true;
           this.attempt = 0;
+          this.options.onNotify(this.options.vaultId);
           return;
         }
         if (msg.error === 'refused') {
           decided = true;
+          this.socket = undefined;
           socket.close();
           this.afterRefusal(msg.reason, token);
           return;
@@ -135,8 +161,9 @@ export class PushListener {
     };
 
     socket.onclose = (ev) => {
-      if (this.socket === socket) this.socket = undefined;
-      if (decided) return;
+      // Refused, stopped or replaced: what follows is already decided.
+      if (decided || this.socket !== socket) return;
+      this.socket = undefined;
       // The ordinary end of a socket's life, not a failure: a new token first, then a socket
       // that can use it — rather than a reconnect the server is bound to refuse.
       if (ev.code === TOKEN_EXPIRED) return this.refreshThenReconnect(0, token);
@@ -197,12 +224,15 @@ export class PushListener {
   /** The server will not let this device in again. Stopping alone would leave the user to find
    * out whenever a sync next happened to run, so the plugin is told on the way out. */
   private signedOut(): void {
+    // A refresh can answer after the listener stopped, or twice when `reconnect` overtook the first.
+    if (this.stopped) return;
     this.options.onSignedOut();
     void this.stop();
   }
 
   private schedule(attempt: number): void {
-    if (this.stopped || this.timer) return;
+    // A socket already there is `reconnect` having overtaken the refresh this was waiting for.
+    if (this.stopped || this.timer || this.socket) return;
     const delay = this.delays[Math.min(attempt, this.delays.length - 1)];
     this.attempt = attempt + 1;
     this.timer = setTimeout(() => {
