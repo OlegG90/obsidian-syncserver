@@ -178,7 +178,7 @@ export default class SyncServerPlugin extends Plugin {
   /** The glanceable surface that renders on a phone, which the status bar does not. */
   private ribbon: HTMLElement | undefined;
   private push: PushListener | undefined;
-  /** The sync coordinator (sync.ts) — owns unlock → one pass → render, and the re-entry guard. */
+  /** The sync coordinator (sync.ts) — owns the order unlock → one pass → render, and the re-entry guard. */
   private sync: SyncCoordinator | undefined;
   /** The quiet period after a local edit — see `local-changes.ts` (#238). */
   private localChanges: LocalChangeWatcher | undefined;

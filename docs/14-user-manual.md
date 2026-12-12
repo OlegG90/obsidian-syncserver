@@ -324,7 +324,7 @@ version history are gone for good**, so press it on the device you are sure of.
 ## Moving the server
 
 **Settings → SyncServer → Server address.** An IP, a host name, a tunnel — it only describes where *this
-device* talks. Changing it locks the session, so the next sync asks for the passphrase again.
+device* talks. Changing it locks the session, so the passphrase is asked for again.
 
 Do this rather than disconnecting and connecting again: the invitation that created your account is
 one-time and already spent.

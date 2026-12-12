@@ -7,10 +7,7 @@
  * answer to the first opened the session and started the sync, and the second stayed on screen with
  * nobody left to close it — which reads as a passphrase that was not taken (issue #527).
  *
- * So there is one unlock in flight at a time, and whoever comes second waits for the question already
- * being asked. The whole of it is shared rather than the window alone: the session stays `locked`
- * until the login answers, so somebody arriving after the window closed would still find it locked
- * and ask again.
+ * The rule that replaced it, and how much of an unlock it covers, is in docs/02.
  *
  * Everything Obsidian is injected, for the reason `sync.ts` gives.
  */
