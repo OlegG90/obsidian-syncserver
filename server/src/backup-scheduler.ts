@@ -8,7 +8,7 @@
  *
  * D-121 removed a nightly backup for four reasons, and three of them are answered on this
  * page: nothing is decided in `.env` (the schedule is a row), a skipped or failed run is
- * recorded rather than logged and forgotten, and a run that arrives at a busy moment or too
+ * recorded rather than logged and forgotten, and a run that arrives during another backup or too
  * late gives up instead of opening a refusal window nobody chose.
  */
 import { runBackup, type CopyReader, type Legs } from './backup.js';
@@ -17,6 +17,7 @@ import { removeBackupCopy } from './backup-remove.js';
 import type { BackupScheduleView } from '@syncserver/shared';
 import { CATCH_UP_MS, claimDue, KEEP_MAX, lastDue, nextRun, readSchedule, type StoredSchedule } from './backup-schedule.js';
 import type { Db } from './db.js';
+import { backupUnderway } from './interlock.js';
 import { restoreHalted } from './restore.js';
 
 export interface ScheduleDeps {
@@ -24,7 +25,19 @@ export interface ScheduleDeps {
   destination: string;
   makeLegs: (runDir: string) => Legs;
   openCopy?: (runDestination: string) => CopyReader;
+  /** How long to wait for a collector pass. `PASS_WAIT_MS` unless a test needs the wait to run out. */
+  passWaitMs?: number;
 }
+
+/**
+ * How long a scheduled run waits for the collector pass it arrived during.
+ *
+ * Longer than the button's minute, because nobody is standing there, and because the pass it meets is
+ * often the slowest one: a server makes its first pass as it starts, and a moment missed while the
+ * machine was off is caught up one minute later, with the disks still busy. The wait costs nothing
+ * but time, since writes are refused only once the lock is granted.
+ */
+const PASS_WAIT_MS = 10 * 60 * 1000;
 
 /**
  * How long after a missed moment the console calls the schedule overdue.
@@ -114,11 +127,11 @@ export const takeScheduledBackup = async (
   const runDestination = runDirOf(deps.destination, runDir);
   const out = await runBackup(db, deps.makeLegs(runDir), runDestination, {
     source: 'schedule',
-    // **No waiting.** The console's button waits up to a minute for a collector pass, because
-    // somebody is standing there having asked for a copy now. Nothing is standing here: a
-    // moment that arrives while a backup, a restore or a pass holds the lock is a moment to
-    // let go of, and the next one is already on the schedule.
-    lockWaitMs: 0,
+    // **Waits for a pass, not for a backup.** A pass and this tick run off timers started together,
+    // so they meet by arithmetic rather than by accident, and giving up there loses the night's copy
+    // to a sweep that ends by itself. Another backup is a copy already being taken: waiting it out
+    // would refuse writes a second time to take the same one again.
+    lockWaitMs: backupUnderway() ? 0 : (deps.passWaitMs ?? PASS_WAIT_MS),
     log,
     ...(deps.openCopy ? { openCopy: deps.openCopy } : {}),
   });

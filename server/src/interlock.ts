@@ -84,8 +84,8 @@ const holdWithWindowOpen = (lock: PoolClient): BackupHold => {
  */
 export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<BackupHold | undefined> => {
   // **Zero means "do not wait", and `lock_timeout = 0` means the opposite of that** — it turns
-  // the timeout OFF, so the statement blocks for ever. A scheduled run asks for exactly this
-  // case (D-141): the moment it arrives on a busy server is a moment to let go of. So zero
+  // the timeout OFF, so the statement blocks for ever. A scheduled run that arrives during
+  // another backup asks for exactly this case (D-141): that moment is one to let go of. So zero
   // takes the try-form, the same statement the collector uses, and only a positive wait gets
   // a timeout at all.
   if (waitMs <= 0) {
