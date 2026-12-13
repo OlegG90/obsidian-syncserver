@@ -61,9 +61,9 @@ export interface Legs {
 
 export interface BackupResult {
   /**
-   * Absent when nothing ran. A skipped call never inserted a row, so there is no id to
-   * report — and an empty string in its place is a value a caller can log, store or compare
-   * without ever being told it means "none".
+   * Absent when there is no row: nothing ran, or the run failed because its row could not be
+   * written. An empty string in its place is a value a caller can log, store or compare without
+   * ever being told it means "none".
    */
   id?: string;
   /**
@@ -136,6 +136,9 @@ const LOCK_WAIT_MS = 60_000;
  * `try` and `catch` instead, because `finally` cannot tell `ok` from `failed` and that is exactly what
  * has to be told apart. A `running` row that outlives its process is not settled here at all:
  * `settleInterruptedRuns` clears it at the next boot, since a dead process runs no `finally`.
+ *
+ * Everything after the hold is inside the `try` that lets go of it, the row's own INSERT included
+ * (issue #543): a hold nobody releases refuses every write until the server restarts.
  */
 export const runBackup = async (
   db: Db,
@@ -188,6 +191,8 @@ export const runBackup = async (
      * on a real store, and a request held open for all of it is one a proxy or a browser can
      * cut off — the console called the backup failed while it went on and succeeded. Absent,
      * the caller waits for the whole run, which is what the schedule and the tests do.
+     *
+     * If it throws, the run goes on: a copy is no worse for somebody not having heard it started.
      */
     onStarted?: (id: string) => void;
   } = {},
@@ -228,21 +233,26 @@ export const runBackup = async (
       warn(`backup skipped: ${error}`);
       return { status: 'skipped' as const, error };
     }
-    const started = await db.one<{ id: string }>(
-      `INSERT INTO backup_runs (window_opened_at, destination, triggered_by, source)
-       VALUES (now(), $1, $2, $3) RETURNING id::text AS id`,
-      [destination, triggeredBy ?? null, source],
-    );
-    const id = started!.id;
-    // Said as the window opens rather than after it closes: a run that never reaches its
-    // settle line is exactly the run somebody needs to read about.
     const openedAt = Date.now();
-    log(`backup ${id} started, writes refused until the copy is taken → ${destination}`);
-    // The row exists and the window is open; what follows (the legs, the settle, the check)
-    // goes on behind whoever is told. The route answers 202 from here (issue #479).
-    onStarted?.(id);
-
+    let id: string | undefined;
     try {
+      const started = await db.one<{ id: string }>(
+        `INSERT INTO backup_runs (window_opened_at, destination, triggered_by, source)
+         VALUES (now(), $1, $2, $3) RETURNING id::text AS id`,
+        [destination, triggeredBy ?? null, source],
+      );
+      id = started!.id;
+      // Said as the window opens rather than after it closes: a run that never reaches its
+      // settle line is exactly the run somebody needs to read about.
+      log(`backup ${id} started, writes refused until the copy is taken → ${destination}`);
+      // The row exists and the window is open; what follows (the legs, the settle, the check)
+      // goes on behind whoever is told. The route answers 202 from here (issue #479).
+      try {
+        onStarted?.(id);
+      } catch (e) {
+        warn(`backup ${id} goes on, but whoever asked was not told it started: ${e instanceof Error ? e.message : String(e)}`);
+      }
+
       // Once the copy is taken it cannot change, so the window has nothing left to protect and every
       // moment it stays open is a write turned away. Before the row, not after (issue #536).
       const copied = await takeTheCopy(db, legs, id, warn).finally(hold.closeWindow);
@@ -271,6 +281,13 @@ export const runBackup = async (
       return out;
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
+      if (id === undefined) {
+        // `failed` and not `refused`: the window did open. There is no row to settle, so the caller
+        // and the log are the only places this is said.
+        const error = `the run could not be recorded, so no copy was taken: ${message}`;
+        warn(`backup FAILED: ${error}`);
+        return { status: 'failed' as const, error };
+      }
       warn(`backup ${id} FAILED after ${Date.now() - openedAt}ms: ${message}`);
       await db.query(
         `UPDATE backup_runs
