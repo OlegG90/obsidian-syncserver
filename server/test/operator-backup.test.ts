@@ -88,6 +88,7 @@ describe('starting a backup, over HTTP (issue #479)', () => {
   let started: FastifyInstance;
   let dumpMayFinish: () => void = () => undefined;
   let ready: () => Promise<void> = async () => undefined;
+  let rowsRefused = false;
   const legs = (): Legs => ({
     assertReady: () => ready(),
     dumpDatabase: () => new Promise((resolve) => (dumpMayFinish = () => resolve({ bytes: 1 }))),
@@ -97,7 +98,14 @@ describe('starting a backup, over HTTP (issue #479)', () => {
   before(async () => {
     root = await mkdtemp(join(tmpdir(), 'syncserver-backup-route-'));
     const cfg = loadConfig();
-    started = await buildApp(db, { ...cfg, backup: { ...cfg.backup, destination: root } }, { backupLegs: legs });
+    const sometimesRefusing: Db = {
+      ...db,
+      one: async (sql, params) => {
+        if (rowsRefused && sql.includes('INSERT INTO backup_runs')) throw new Error('could not extend file: No space left on device');
+        return db.one<never>(sql, params);
+      },
+    };
+    started = await buildApp(sometimesRefusing, { ...cfg, backup: { ...cfg.backup, destination: root } }, { backupLegs: legs });
   });
 
   after(async () => {
@@ -150,6 +158,20 @@ describe('starting a backup, over HTTP (issue #479)', () => {
       assert.match(r.body, /pg_dump 16 cannot dump/);
     } finally {
       ready = async () => undefined;
+    }
+  });
+
+  it('says why a run that could not be recorded failed, and is ready for the next press (issue #543)', async () => {
+    rowsRefused = true;
+    try {
+      // Twice: a hold that outlived the first press would answer the second with a backup in progress.
+      for (const r of [await press(), await press()]) {
+        assert.equal(r.statusCode, 500, r.body);
+        assert.equal(r.json().error, 'backup_failed');
+        assert.match(r.body, /could not be recorded.*No space left on device/);
+      }
+    } finally {
+      rowsRefused = false;
     }
   });
 });

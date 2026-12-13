@@ -278,6 +278,12 @@ down. What acts on copies waits for the same moment: asking for a restore, verif
 are answered once step 5 is done. A restore stops the server, and one stopped in between would leave a good
 copy whose `run.json` says it was interrupted.
 
+**A run that cannot be recorded is not taken** (issue #543). If the row of step 1 cannot be written, the window
+closes at once, the lock is let go, and whoever asked is told the backup failed and why: the console lists
+and restores copies by their rows, so a copy without one would only take up disk. The failure itself is kept
+in the server log, and a scheduled moment lost this way is one that nothing answered, which the banner
+reports after its hour. A run whose row exists goes on even if whoever asked could not be told it started.
+
 **Step 6 is after step 4 on purpose** (#225). It used to sit between 3 and 4, which put a walk over every
 blob address in the copy inside the interval where the server turns writes away — and the window buys it
 nothing. What the window is for is the two legs describing nearly the same instant in the one safe order;

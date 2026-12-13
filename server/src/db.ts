@@ -33,6 +33,10 @@ export interface Db {
    * `session + one`: at `max = 1` a `tx` inside the callback would wait on a slot that is
    * never returned and the pass would hang. The collector's caller holds the pool default
    * of 10; keep that in mind if the pool is ever shrunk.
+   *
+   * A callback that throws costs its connection, which is closed rather than handed to the next
+   * caller: an unlock that failed leaves a lock nobody will release, and closing the session is
+   * what makes PostgreSQL let go of it.
    */
   session<T>(fn: (c: PoolClient) => Promise<T>): Promise<T>;
   /**
@@ -109,9 +113,12 @@ export const connect = (databaseUrl?: string): Db => {
     async session<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
       const c = await pool.connect();
       try {
-        return await fn(c);
-      } finally {
+        const out = await fn(c);
         c.release();
+        return out;
+      } catch (e) {
+        c.release(true);
+        throw e;
       }
     },
     listen(channel, handler) {

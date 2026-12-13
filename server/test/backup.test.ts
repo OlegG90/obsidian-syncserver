@@ -17,7 +17,7 @@ import { after, before, describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
 import { backupInProgress, listBackups, runBackup, settleInterruptedRuns, verifyBackup, type Legs } from '../src/backup.js';
-import { holdForCollector } from '../src/interlock.js';
+import { backupUnderway, holdForBackup, holdForCollector } from '../src/interlock.js';
 import { assertPgDumpMatches, backupLegs, pgMajor } from '../src/backup-legs.js';
 
 let db: Db;
@@ -373,6 +373,88 @@ describe('reporting the run while it is still running (issue #479)', () => {
     assert.equal(skipped.status, 'skipped');
     assert.equal((await held).status, 'ok');
     assert.equal(called, 0, 'no row, no window, no call');
+  });
+});
+
+describe('what can go wrong between taking the hold and starting the legs (issue #543)', () => {
+  /**
+   * Asked from a pool of its own: an advisory lock is the session's and can be taken again by the
+   * session that has it, so a lock leaked onto a pooled connection looks free to whoever is handed
+   * that connection next.
+   *
+   * `waitMs` is for a lock PostgreSQL drops on its own, once it notices that the session has closed.
+   */
+  const assertLockIsFree = async (waitMs = 0): Promise<void> => {
+    const elsewhere = connect(loadConfig().databaseUrl);
+    try {
+      const taken = await elsewhere.session(async (c) => {
+        const hold = await holdForBackup(c, waitMs);
+        await hold?.release();
+        return hold !== undefined;
+      });
+      assert.equal(taken, true, 'the lock is free for the next backup or collector pass');
+    } finally {
+      await elsewhere.close();
+    }
+  };
+
+  const assertLetGo = async (): Promise<void> => {
+    assert.equal(backupInProgress(), false, 'writes are accepted again');
+    assert.equal(backupUnderway(), false, 'and another backup may be asked for');
+    await assertLockIsFree();
+  };
+
+  it('lets go when the row cannot be written, and reports a failure with no run to point at', async () => {
+    const order: string[] = [];
+    const said: string[] = [];
+    let called = 0;
+    // `triggered_by` names nobody, so the database itself turns the row away.
+    const out = await runBackup(db, recording(order), '/backups/no-row', {
+      triggeredBy: randomUUID(),
+      onStarted: () => { called += 1; },
+      warn: (m) => said.push(m),
+    }).catch((e: unknown) => e as Error);
+
+    await assertLetGo();
+    assert.ok(!(out instanceof Error), 'an outcome, not an exception');
+    assert.equal(out.status, 'failed');
+    assert.equal(out.id, undefined, 'there is no row');
+    assert.match(out.error!, /could not be recorded.*triggered_by/, 'what failed, and the database’s reason');
+    assert.deepEqual(order, [], 'a copy no row describes is not taken');
+    assert.equal(called, 0, 'and nobody is told that a run started');
+    assert.ok(said.some((m) => m.includes('could not be recorded')), 'and the log keeps it, since no row does');
+  });
+
+  it('takes the backup anyway when whoever asked cannot be told it started', async () => {
+    const said: string[] = [];
+    const out = await runBackup(db, recording([]), '/backups/untold', {
+      onStarted: () => {
+        throw new Error('the reply is gone');
+      },
+      log: () => {},
+      warn: (m) => said.push(m),
+    }).catch((e: unknown) => e as Error);
+
+    await assertLetGo();
+    assert.ok(!(out instanceof Error), 'an outcome, not an exception');
+    assert.equal(out.status, 'ok', 'the copy is as good as any other');
+    const row = await db.one<{ status: string }>(`SELECT status::text AS status FROM backup_runs WHERE id = $1`, [
+      out.id,
+    ]);
+    assert.equal(row!.status, 'ok', 'and its row is settled');
+    assert.ok(said.some((m) => m.includes('the reply is gone')), 'the log says what went wrong');
+  });
+
+  it('frees the lock even when the unlock itself fails', async () => {
+    await assert.rejects(
+      db.session(async (c) => {
+        const hold = await holdForBackup(c, 0);
+        assert.ok(hold, 'the lock was free to take');
+        throw new Error('canceling statement due to statement timeout');
+      }),
+      /statement timeout/,
+    );
+    await assertLockIsFree(2_000);
   });
 });
 
