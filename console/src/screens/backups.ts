@@ -214,7 +214,7 @@ const scheduleCard = (view: BackupScheduleView, runs: BackupRun[], reload: () =>
       className: 'muted',
       textContent:
         'Only copies this schedule took are removed once there are more than that; a backup ' +
-        'you took by hand is never swept. A run that arrives while the server is busy is ' +
+        'you took by hand is never swept. A run that arrives while another backup is being taken is ' +
         `skipped rather than queued, and one missed by more than ${view.catchUpHours} hours is not caught up.`,
     }),
   );
