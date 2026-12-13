@@ -18,6 +18,7 @@ import { registerShareRoutes } from './shares/routes.js';
 import { registerAdminRoutes } from './admin/routes.js';
 import { registerConsoleRoutes, CONSOLE_PATHS } from './console.js';
 import { backupInProgress, type Legs } from './backup.js';
+import { backupWrittenDown } from './interlock.js';
 import { legsFor, serverVersionLine } from './backup-legs.js';
 import { checkRestoreState, restoreHalted } from './restore.js';
 import { registerEventsRoutes } from './events-route.js';
@@ -66,6 +67,11 @@ declare module 'fastify' {
      * which is the wrong advice for a second backup, and the code would arrive under two statuses.
      */
     answersTheWindowItself?: boolean;
+    /**
+     * This route reads or removes copies, or stops the server to restore one, so once the window is
+     * shut it still waits for the run in progress to be written down (issue #536). Content does not.
+     */
+    worksOnCopies?: boolean;
   }
 }
 
@@ -180,11 +186,14 @@ export const buildApp = async (db: Db, cfg: Config, deps: EventsHub | AppDeps = 
   // stopped a device from READING for the length of a backup, and a sign-in away kept the
   // operator out of the console that would have said why.
   app.addHook('onRequest', async (req, reply) => {
-    if (!backupInProgress()) return;
     if (req.method === 'GET' || req.method === 'HEAD') return;
     // `?.`: a request that matched no route is answered by the not-found handler, whose options
     // are Fastify's to shape rather than this file's.
     const route = req.routeOptions.config;
+    // Waited for rather than refused: the list already says the run is done. And asked before the
+    // window, because another backup may have opened one by the time the wait is over.
+    if (route?.worksOnCopies && !backupInProgress()) await backupWrittenDown();
+    if (!backupInProgress()) return;
     if (route?.writesOnlySessions || route?.answersTheWindowItself) return;
     return reply.code(503).send({
       error: 'backup_in_progress',

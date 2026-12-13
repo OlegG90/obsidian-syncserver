@@ -19,7 +19,7 @@ import { buildApp } from '../src/app.js';
 import { issueRefreshToken } from '../src/auth/service.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
-import { holdForBackup } from '../src/interlock.js';
+import { holdForBackup, type BackupHold } from '../src/interlock.js';
 import { aDevice, aVaultAccount, claimSeededAdmin, deviceToken, SEEDED_ADMIN_ID } from './support/accounts.js';
 
 let db: Db;
@@ -48,14 +48,14 @@ after(async () => {
 });
 
 /** Run `fn` with the window open, exactly as a backup holds it, and shut it whatever happens. */
-const duringABackup = (fn: () => Promise<void>): Promise<void> =>
+const duringABackup = (fn: (hold: BackupHold) => Promise<void>): Promise<void> =>
   db.session(async (lock) => {
-    const release = await holdForBackup(lock, 5_000);
-    assert.ok(release, 'the window opened');
+    const hold = await holdForBackup(lock, 5_000);
+    assert.ok(hold, 'the window opened');
     try {
-      await fn();
+      await fn(hold);
     } finally {
-      await release();
+      await hold.release();
     }
   });
 
@@ -106,6 +106,56 @@ describe('the backup window', () => {
       });
     });
   }
+
+  // The copy is taken and the run is being written down: the row may already say `ok` (issue #536).
+  describe('once the copy is taken, and the run is still being written down', () => {
+    const operator = async () => ({
+      authorization: `Bearer ${deviceToken(app, adminId, await aDevice(db, adminId))}`,
+    });
+
+    it('lets content through', async () => {
+      await duringABackup(async (hold) => {
+        hold.closeWindow();
+        const r = await post('/vaults', {}, { authorization: `Bearer ${access}` });
+        assert.equal(r.statusCode, 400, `answered on its merits: ${r.body}`);
+      });
+    });
+
+    it('still answers a second backup at once, rather than leaving it to wait for the lock', async () => {
+      const headers = await operator();
+      await duringABackup(async (hold) => {
+        hold.closeWindow();
+        const r = await post('/admin/backups', {}, headers);
+        assert.equal(r.statusCode, 409, r.body);
+        assert.equal(r.json().error, 'backup_in_progress');
+      });
+    });
+
+    // A restore stops the server, and one stopped before the record is written leaves a good copy that
+    // says it was interrupted. Removing a copy and verifying one write to the same place.
+    for (const { what, method, url } of [
+      { what: 'a restore', method: 'POST', url: '/admin/backups/999999/restore' },
+      { what: 'a verify', method: 'POST', url: '/admin/backups/999999/verify' },
+      { what: 'a removal', method: 'DELETE', url: '/admin/backups/999999' },
+    ] as const) {
+      it(`keeps ${what} waiting, and answers it when the run is written down`, async () => {
+        const headers = await operator();
+        let answered = false;
+        let asked!: Promise<{ statusCode: number; body: string }>;
+        await duringABackup(async (hold) => {
+          hold.closeWindow();
+          asked = app.inject({ method, url, headers }).then((r) => {
+            answered = true;
+            return r;
+          });
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          assert.equal(answered, false, 'it waits while the run is being written down');
+        });
+        const r = await asked;
+        assert.equal(r.statusCode, 404, `and then answers on its merits: ${r.body}`);
+      });
+    }
+  });
 
   it('answers a refresh as before once the window has closed', async () => {
     const r = await post('/auth/refresh', { refresh });

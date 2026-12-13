@@ -98,19 +98,44 @@ export interface CopyReader {
  */
 export const backupInProgress = inRefusalWindow;
 
+/**
+ * Both legs, in the only safe order, each noted on the row as it finishes.
+ *
+ * The database FIRST (D-114). Reversing these two is the one mistake in this file that produces a
+ * copy which restores without complaint and is missing files.
+ */
+const takeTheCopy = async (
+  db: Db,
+  legs: Legs,
+  id: string,
+  warn: (message: string) => void,
+): Promise<{ bytes: number; count: number }> => {
+  const dumped = await legs.dumpDatabase();
+  await db.query(`UPDATE backup_runs SET db_done_at = now() WHERE id = $1`, [id]);
+  // Before the blobs, so a process that dies among them leaves a copy that says it is unfinished.
+  await writeRecord(db, id, warn);
+
+  const blobs = await legs.copyBlobs();
+  await db.query(`UPDATE backup_runs SET blobs_done_at = now() WHERE id = $1`, [id]);
+  return { bytes: dumped.bytes + blobs.bytes, count: blobs.count };
+};
+
 /** How long a run waits for the collector's lock before calling itself skipped. */
 const LOCK_WAIT_MS = 60_000;
 
 /**
  * Run one backup, or say that another is already running.
  *
- * **The window closes in a `finally`; the row is settled on both paths before it.** A run that
- * failed between the legs must not leave the server refusing writes — that is a backup taking
- * the whole installation down with it — so releasing the window cannot depend on which way the
- * run ended. The row is written in `try` and `catch` instead, because `finally` cannot tell
- * them apart and `ok` and `failed` are exactly what has to be told apart. A `running` row that
- * outlives its process is not settled here at all: `settleInterruptedRuns` clears it at the
- * next boot, since a dead process runs no `finally`.
+ * **The window closes before the row is settled, and the lock is let go after** (issue #536). A row
+ * that reads `ok` or `failed` is what a person, the console or a test waits for before writing, so
+ * the server has to be accepting writes by the time anybody can read it. The lock stays until the
+ * row and its record are written: the next backup, and the collector, begin after this one is done.
+ *
+ * It closes in a `finally` around the legs: a run that failed between them must not leave the server
+ * refusing writes — that is a backup taking the whole installation down with it. The row is written in
+ * `try` and `catch` instead, because `finally` cannot tell `ok` from `failed` and that is exactly what
+ * has to be told apart. A `running` row that outlives its process is not settled here at all:
+ * `settleInterruptedRuns` clears it at the next boot, since a dead process runs no `finally`.
  */
 export const runBackup = async (
   db: Db,
@@ -196,8 +221,8 @@ export const runBackup = async (
     // is seconds, so anything past this is another backup or a session nobody will release,
     // and waiting on either is how a backup job becomes a hung process. The timeout is what
     // keeps `skipped` an honest answer instead of the usual one.
-    const release = await holdForBackup(lock, lockWaitMs);
-    if (!release) {
+    const hold = await holdForBackup(lock, lockWaitMs);
+    if (!hold) {
       const error = `the collector lock was still held after ${lockWaitMs}ms; another backup is probably running`;
       // A schedule that silently skips is a schedule that has stopped being one.
       warn(`backup skipped: ${error}`);
@@ -212,43 +237,36 @@ export const runBackup = async (
     // Said as the window opens rather than after it closes: a run that never reaches its
     // settle line is exactly the run somebody needs to read about.
     const openedAt = Date.now();
-    log(`backup ${id} started, writes refused until it finishes → ${destination}`);
+    log(`backup ${id} started, writes refused until the copy is taken → ${destination}`);
     // The row exists and the window is open; what follows (the legs, the settle, the check)
     // goes on behind whoever is told. The route answers 202 from here (issue #479).
     onStarted?.(id);
 
     try {
-      // The database FIRST (D-114). Reversing these two is the one mistake in this file that
-      // produces a copy which restores without complaint and is missing files.
-      const dumped = await legs.dumpDatabase();
-      await db.query(`UPDATE backup_runs SET db_done_at = now() WHERE id = $1`, [id]);
-      // Before the blobs, so a process that dies among them leaves a copy that says it is unfinished.
-      await writeRecord(db, id, warn);
+      // Once the copy is taken it cannot change, so the window has nothing left to protect and every
+      // moment it stays open is a write turned away. Before the row, not after (issue #536).
+      const copied = await takeTheCopy(db, legs, id, warn).finally(hold.closeWindow);
 
-      const blobs = await legs.copyBlobs();
-      await db.query(`UPDATE backup_runs SET blobs_done_at = now() WHERE id = $1`, [id]);
-
-      // **Settled here, checked afterwards** (#225). The copy is written and cannot change, so the
-      // window has nothing left to protect and every moment it stays open is a write turned away.
-      // The row is briefly `ok` with nothing recorded about its wholeness, which is exactly the state
-      // it is in — and the same state a caller that passes no `openCopy` leaves it in for good.
+      // **Settled here, checked afterwards** (#225). The row is briefly `ok` with nothing recorded
+      // about its wholeness, which is exactly the state it is in — and the same state a caller that
+      // passes no `openCopy` leaves it in for good.
       await db.query(
         `UPDATE backup_runs
             SET window_closed_at = now(), finished_at = now(), status = 'ok',
                 bytes = $2, blob_count = $3
           WHERE id = $1`,
-        [id, dumped.bytes + blobs.bytes, blobs.count],
+        [id, copied.bytes, copied.count],
       );
       await writeRecord(db, id, warn);
       log(
-        `backup ${id} ok in ${Date.now() - openedAt}ms: ${blobs.count} blobs, ` +
-          `${dumped.bytes + blobs.bytes} bytes, writes accepted again`,
+        `backup ${id} ok in ${Date.now() - openedAt}ms: ${copied.count} blobs, ` +
+          `${copied.bytes} bytes, writes accepted again`,
       );
       const out: BackupResult = {
         id,
         status: 'ok',
-        bytes: dumped.bytes + blobs.bytes,
-        blobCount: blobs.count,
+        bytes: copied.bytes,
+        blobCount: copied.count,
       };
       return out;
     } catch (e) {
@@ -263,7 +281,7 @@ export const runBackup = async (
       await writeRecord(db, id, warn);
       return { id, status: 'failed' as const, error: message };
     } finally {
-      await release();
+      await hold.release();
     }
   });
 
