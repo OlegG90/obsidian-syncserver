@@ -1284,6 +1284,7 @@ export class SyncEngine {
    * The server renamed a node we know: the id we track now lives at a different path. The
    * local file follows it, and if we had edits in hand they go up against the moved node —
    * by node id, not by path, so a rename and an edit never collide into a conflict (D-52).
+   * An edit made there along with the rename comes down in the same pass.
    */
   private async applyRemoteRename(file: VaultFile, m: LocalMeta, known: { nodeId: string; plainHash: string; address: string }, movedTo: ServerNode, ctx: PassContext): Promise<void> {
     const localChanged = known.plainHash !== m.plainHash;
@@ -1301,18 +1302,27 @@ export class SyncEngine {
     }
 
     delete ctx.state.nodes[file.path];
-    // `m` describes the file at its OLD path. The new one is a file this device wrote a moment ago, so
-    // its hint is whatever the vault now says about it — not the timestamp the source happened to have.
+    // **What was last synchronised, not what is on disk or on the server now** (issue #537): an edit
+    // either side still owes is dealt with below, and until that succeeds the state has to go on saying
+    // so. The edit's own hash here would make a refused upload look finished to every later pass; the
+    // server's new address would let the next write over an edit nobody here has seen.
+    //
+    // The hint is the vault's word on a file this device wrote a moment ago, not `m`, which describes the
+    // old path. With an edit in hand there is none: it would match, and the next pass would not read.
     ctx.state.nodes[movedTo.path] = {
-      nodeId: known.nodeId, rev: movedTo.rev, plainHash: m.plainHash, address: movedTo.address!,
-      ...(await this.hintFor(movedTo.path)),
+      nodeId: known.nodeId, rev: movedTo.rev, plainHash: known.plainHash, address: known.address,
+      ...(localChanged ? {} : await this.hintFor(movedTo.path)),
     };
     ctx.handled.add(movedTo.path);
     ctx.report.renamed.push({ from: file.path, to: movedTo.path });
 
-    // Our edits, if any, still go up — against the node at its new path.
-    if (localChanged) {
+    // The content is a separate question from the name, answered as `decide` answers it for a file that
+    // stayed put: our edit goes up against the node at its new path, theirs comes down.
+    const remoteChanged = known.address !== movedTo.address;
+    if (localChanged || (remoteChanged && ctx.policy.preferLocal)) {
       await this.pushEdit({ path: movedTo.path, mtime: file.mtime, size: m.size }, m, known, movedTo, ctx);
+    } else if (remoteChanged) {
+      await this.pull([movedTo], ctx);
     }
   }
 

@@ -880,6 +880,11 @@ before this device heard, a local rename of it moves that node — its current r
 name — and a local delete of its old path deletes nothing: the file comes down under the name it has
 now. A node the server shows somewhere else is never deleted by id for having vanished from here.
 
+**Following a rename made elsewhere says nothing about the content** (#537). The file takes its new name
+here, and the client goes on recording the content it last synchronised — its hash and its address — until
+an edit made here has been accepted or one made there has come down. A refused upload is therefore still
+an unsent edit at the next pass, and a write still names the version it was made from.
+
 **A folder** is recognised as a whole, not file by file: the shallowest folder whose vanished files all
 reappear under one new folder, at the same relative paths, with nothing left behind in it, the new folder
 not yet on the server and its parent already there. Its subfolders move with it. **Content may differ** —
