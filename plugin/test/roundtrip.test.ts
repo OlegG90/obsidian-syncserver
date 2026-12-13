@@ -349,7 +349,7 @@ describe('a vault, end to end', () => {
     assert.equal(await client.hasBlob(address), true, 'and 200 once a node holds it');
   });
 
-  it('resumes a large upload from where it broke, instead of sending it again', async () => {
+  it('resumes a large upload from where it broke, and pulls the same blob back in parts', async () => {
     // 512-byte parts rather than 8 MB, so this proves the protocol without moving
     // megabytes. The server enforces the part size as a ceiling, so a smaller one needs no
     // configuration on its side — which is itself worth knowing.

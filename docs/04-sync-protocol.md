@@ -1046,7 +1046,7 @@ because a rule written twice is a rule that eventually disagrees with itself.
 
 What remains, and is **not** a defect to be found again later: the bytes leave through a stream that
 starts after the response headers and outlives any statement, so a reference dropped while it drains
-still delivers the rest of that file. Closing that would mean the read holding something for the whole
+still delivers the rest of that answer: the file, or one part of it to a client that asks in parts. Closing that would mean the read holding something for the whole
 response. It is not closed, the exposure is one file whose ciphertext the caller could already read a
 moment earlier, and the reason it is acceptable is written here rather than left for whoever notices the
 gap next.
@@ -1077,22 +1077,25 @@ and it does not take an attacker, just a client stuck in a retry loop.
 | TTL on the delta journal | **90 days** | append-only log, pruned on its TTL so a stale cursor gets `410 journal_ttl` instead of being answered from a gap |
 | TTL on an unclaimed device pairing | **10 min** | the clock a human runs on carrying a code between two devices, with room for fumbling — and short, because an unapproved pairing is an open invitation to be approved by mistake |
 
-| part size, resumable upload | **8 MB** | large enough that a vault of attachments is not a thousand round trips, small enough that a dropped connection costs one part |
+| part size, upload and download | **8 MB** | large enough that a vault of attachments is not a thousand round trips, small enough that a dropped connection costs one part |
 
 Every limit above is enforced by the running server or by the collector; the defaults are
 what a family-sized server runs with.
 
 ### Downloading in parts
 
-**A client asks for a blob one part at a time**, with `Range`, in parts of the size an upload uses (8 MB).
+**A client asks for a blob one part at a time**, with `Range`, in parts of the size an upload uses.
 Obsidian's request API hands over a whole answer at once, and on Android it carries that answer as one base64
 string on a heap of 256 MB. An answer that does not fit ends Obsidian rather than the request: no plugin code
 sees the error. The pass ends with it, and so would every later one that reached the same file (issue #549).
 
 The first answer's `Content-Range` says how long the blob is, so nothing is asked beforehand, and a blob of one
-part costs one request as before. A part that does not continue the one before it fails that file; one that
-answers `404` is the ordinary "no live reference", whichever part it was. `Range` may be dropped on the way, and
-a `200` is then the whole blob.
+part costs one request. A part that does not continue the one before it fails that file; one that answers
+`404` is the ordinary "no live reference", whichever part it was. A proxy may drop `Range`, and a `200` is then
+the whole blob: the file arrives, and on Android a large one is back within reach of the limit above.
+
+**Writing the file is Obsidian's half.** The plugin hands it the whole content, and Obsidian on Android puts that
+on the phone's storage in pieces (seen in 1.15.1).
 
 ### Resumable upload
 

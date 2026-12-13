@@ -148,7 +148,7 @@ const parseDetails = (body: string): Record<string, unknown> => {
 /** The one sealing this client writes (`crypto/blob.ts`), named on every blob it uploads. */
 const ENC_ALG = 'xchacha20-poly1305';
 
-/** docs/04: 8 MB per part, and the same number is the threshold for using parts at all. */
+/** docs/04: 8 MB per part, up and down, and for an upload also the threshold for using parts at all. */
 const PART_BYTES = 8 * 1024 * 1024;
 
 
@@ -932,12 +932,12 @@ export class SyncClient {
    */
   async getBlob(sha256: string): Promise<Uint8Array | undefined> {
     let whole: Uint8Array | undefined;
-    let got = 0;
+    let offset = 0;
     do {
       const res = await this.send({
         method: 'GET',
         path: `/blobs/${sha256}`,
-        headers: { range: `bytes=${got}-${got + this.partBytes - 1}` },
+        headers: { range: `bytes=${offset}-${offset + this.partBytes - 1}` },
         timeoutMs: BLOB_TIMEOUT_MS,
       });
       if (res.status === 404) return undefined;
@@ -945,19 +945,22 @@ export class SyncClient {
       if (res.status === 200) return res.bytes;
       if (res.status !== 206) throw refused(res);
 
-      const said = res.headers['content-range'] ?? '';
-      const [, start, total] = /^bytes (\d+)-\d+\/(\d+)$/.exec(said) ?? [];
-      const size = whole?.length ?? Number(total);
-      if (Number(start) !== got || Number(total) !== size || res.bytes.length === 0 || got + res.bytes.length > size) {
-        throw new Error(`the server sent a part of a file that does not follow the one before it (${said || 'no Content-Range'})`);
+      const range = res.headers['content-range'];
+      const size = whole?.length ?? Number(range?.split('/')[1]);
+      const end = offset + res.bytes.length;
+      if (res.bytes.length === 0 || end > size || range !== `bytes ${offset}-${end - 1}/${size}`) {
+        throw new Error(
+          `the server sent the wrong part of a file: asked from byte ${offset}${whole ? ` of ${size}` : ''}, ` +
+            `got ${res.bytes.length} bytes marked ${range ? `"${range}"` : 'with no Content-Range'}`,
+        );
       }
       // The ordinary note: one part is all of it, and there is nothing to put together.
       if (res.bytes.length === size) return res.bytes;
 
       whole ??= new Uint8Array(size);
-      whole.set(res.bytes, got);
-      got += res.bytes.length;
-    } while (got < whole.length);
+      whole.set(res.bytes, offset);
+      offset = end;
+    } while (offset < whole.length);
     return whole;
   }
 
