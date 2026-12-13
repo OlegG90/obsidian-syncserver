@@ -888,6 +888,14 @@ an edit made here has been accepted or one made there has come down. The content
 same pass, as for a file that kept its name. A refused upload is therefore still an unsent edit at the
 next pass, and the base of that write is still the version it was made from.
 
+**A renamed note never replaces what only this device has** (#539). When its new name is taken here, that
+file is settled first. A note that was itself renamed goes to its own new name, edits included, so a chain
+of renames is followed from its far end; names exchanged in a circle are freed by dropping one copy the
+server also has, which then comes down under its new name. Anything the server does not have — a file it has
+never seen, an unsent edit, under a restore any copy at all — is kept as a conflict copy. A note whose old
+path another note has taken is still a renamed note, not two versions of one; and one deleted there and
+untouched here gives way to it without a copy.
+
 **A folder** is recognised as a whole, not file by file: the shallowest folder whose vanished files all
 reappear under one new folder, at the same relative paths, with nothing left behind in it, the new folder
 not yet on the server and its parent already there. Its subfolders move with it. **Content may differ** —

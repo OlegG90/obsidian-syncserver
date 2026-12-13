@@ -1225,12 +1225,17 @@ export class SyncEngine {
       address: onServer.address!,
       ...(await this.hintFor(file.path)),
     };
-    ctx.report.conflicts.push({ path: file.path, conflictPath });
+    await this.copyKept(file.path, conflictPath, localPlain.length, ctx);
+  }
+
+  /** A conflict copy is on disk: say so, and send it. */
+  private async copyKept(path: string, conflictPath: string, size: number, ctx: PassContext): Promise<void> {
+    ctx.report.conflicts.push({ path, conflictPath });
     // The conflict copy is uploaded later in this same pass, and it is a file the vault now holds — so
     // it joins the queue described the way `list()` would have described it, not the way this device
     // imagined it.
     const copy = await this.vault.stat(conflictPath);
-    ctx.queue.push({ path: conflictPath, mtime: copy?.mtime ?? Date.now(), size: copy?.size ?? localPlain.length });
+    ctx.queue.push({ path: conflictPath, mtime: copy?.mtime ?? Date.now(), size: copy?.size ?? size });
   }
 
   /** The server's own bytes for a node, opened with the content key its envelope carries. */
@@ -1289,13 +1294,31 @@ export class SyncEngine {
    * by node id, not by path, so a rename and an edit never collide into a conflict (D-52).
    * An edit made there along with the rename comes down in the same pass.
    */
-  private async applyRemoteRename(file: VaultFile, m: LocalMeta, known: { nodeId: string; plainHash: string; address: string }, movedTo: ServerNode, ctx: PassContext): Promise<void> {
+  private async applyRemoteRename(
+    file: VaultFile,
+    m: LocalMeta,
+    known: { nodeId: string; plainHash: string; address: string },
+    movedTo: ServerNode,
+    ctx: PassContext,
+    /** The renames being followed right now, when this one is being followed to free a name for another. */
+    following: ReadonlySet<string> = new Set(),
+  ): Promise<void> {
+    // Where case does not count, a change of it lands on the file itself and there is nothing in the way;
+    // a vault that lists both names says it does.
+    const inPlace = file.path.toLowerCase() === movedTo.path.toLowerCase();
+    if (!inPlace || ctx.meta.has(movedTo.path)) {
+      await this.freeName(movedTo, known.nodeId, m, new Set([...following, file.path]), ctx);
+      // The names went round in a circle, and the last of them has taken this file's place: what was here
+      // is on the server, and comes down under its new name with everything else this device lacks.
+      if (ctx.state.nodes[file.path]?.nodeId !== known.nodeId) return;
+    }
+
     // Measured again, because `m` is from before the walk: an edit saved since then is in the bytes about
     // to move, and neither the hint nor the pull below may take it for text already synchronised.
     const plain = await this.vault.read(file.path);
     const moved: LocalMeta = { ...m, plainHash: toHex(sha256(plain)), size: plain.length };
 
-    if (file.path.toLowerCase() === movedTo.path.toLowerCase()) {
+    if (inPlace) {
       // **Only the letter case changed** (#421). Where case does not count, the new name IS the
       // old file: writing it lands in the file, and deleting the old name then removes it — and
       // the next pass, finding a synced file gone, deletes it for every device. Renamed in place.
@@ -1319,6 +1342,8 @@ export class SyncEngine {
       ...(moved.plainHash === known.plainHash ? await this.hintFor(movedTo.path) : {}),
     };
     ctx.handled.add(movedTo.path);
+    // Its old name is empty here now, so a note the server has put there since may come down.
+    ctx.handled.delete(file.path);
     // This device had the file, under another name: new text for it is a change, not an arrival (#447).
     ctx.knownBefore.add(movedTo.path);
     ctx.report.renamed.push({ from: file.path, to: movedTo.path });
@@ -1330,6 +1355,57 @@ export class SyncEngine {
     } else if (step === 'pull') {
       await this.pull([movedTo], ctx);
     }
+  }
+
+  /**
+   * Empty the name a renamed note is about to take (#539).
+   *
+   * Whatever is there is settled first, because the write that follows replaces it. A note that was itself
+   * renamed goes on to its own new name, with any edit it carries. Anything else leaves, and is kept as a
+   * conflict copy unless the server has those very bytes.
+   */
+  private async freeName(target: ServerNode, nodeId: string, incoming: LocalMeta, following: ReadonlySet<string>, ctx: PassContext): Promise<void> {
+    const there = await this.vault.stat(target.path);
+    if (!there) return;
+    // The vault may answer for a name spelled in other case, and what is recorded is under its own.
+    const lower = target.path.toLowerCase();
+    const path = ctx.meta.has(target.path) ? target.path : ([...ctx.meta.keys()].find((p) => p.toLowerCase() === lower) ?? target.path);
+    const known = ctx.state.nodes[path];
+    // The very note that is coming: this pass met its new name first, and settled it there.
+    if (known?.nodeId === nodeId) return;
+
+    // Out of the walk: its turn is now, and what the walk would find here later is another note.
+    ctx.queue = ctx.queue.filter((f) => f.path !== path);
+    ctx.handled.add(path);
+
+    const file: VaultFile = { path, ...there };
+    const onServer = known && ctx.byNodeId.get(known.nodeId);
+    if (onServer && onServer.path !== path && !following.has(path)) {
+      try {
+        await this.applyRemoteRename(file, ctx.meta.get(path) ?? (await this.hashAndTag(file, this.contentScopeId(ctx, path))), known, onServer, ctx, following);
+      } catch (e) {
+        // An upload refused after the file had moved is that note's news, and the name is free.
+        if (await this.vault.stat(path)) throw e;
+        ctx.report.errors.push({ path, message: errorText(e) });
+      }
+      return;
+    }
+
+    const bytes = await this.vault.read(path);
+    const plainHash = toHex(sha256(bytes));
+    const onServerAlready =
+      // Nothing typed here since it was synchronised — which says nothing about a server that went back.
+      (known?.plainHash === plainHash && !ctx.policy.preferLocal) ||
+      plainHash === incoming.plainHash ||
+      ctx.dedup.get(this.tagFor(this.contentScopeId(ctx, target.path), plainHash)) === target.address;
+    // Named for the note it is a version of, which may be under another name by now.
+    const note = onServer?.path ?? target.path;
+    const conflictPath = conflictCopyName(note, this.deviceLabel);
+    if (!onServerAlready) await this.vault.write(conflictPath, bytes);
+    await this.vault.delete(path);
+    delete ctx.state.nodes[path];
+    if (!onServerAlready) await this.copyKept(note, conflictPath, bytes.length, ctx);
+    if (known && !onServer && onServerAlready) ctx.report.removed.push({ path });
   }
 
   // ---- resync after a reset ---------------------------------------------------------

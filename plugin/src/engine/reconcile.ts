@@ -87,13 +87,13 @@ export type Decision =
   | { kind: 'nothing' }
   /** Identical on both sides, but `mtime`/`size` moved — record them so the next pass can skip the read. */
   | { kind: 'refresh-hint' }
-  /** The server has a newer version of a node this device knows and has not touched. */
+  /** What the server has at this path replaces a file this device has not touched. */
   | { kind: 'pull'; node: ServerNode }
   /** Local content changed. Whether the server also changed is the server's to answer, via the precondition. */
   | { kind: 'push-edit'; known: KnownNode; onServer: ServerNode }
   /** A node this device did not sync, holding exactly these bytes at exactly this address. Record it. */
   | { kind: 'adopt'; onServer: ServerNode }
-  /** A node this device did not sync, holding something else. */
+  /** A node this device did not sync, holding something else — and work here that may be nowhere else. */
   | { kind: 'conflict'; onServer: ServerNode }
   /** The node this device knew is on the server under a different path. */
   | { kind: 'remote-rename'; known: KnownNode; movedTo: ServerNode }
@@ -143,20 +143,23 @@ export const decide = (s: Situation): Decision => {
     return step === 'pull' ? { kind: 'pull', node: onServer } : { kind: 'push-edit', known, onServer };
   }
 
+  // **The node this device knows moved, whatever has its old path now** (#539). Asked before the path is:
+  // two notes renamed in a chain leave the second one's path to the first, and reading that as two
+  // versions of one note made a conflict copy of a file nobody had touched.
+  const movedTo = known && s.byNodeId.get(known.nodeId);
+  if (movedTo) return { kind: 'remote-rename', known, movedTo };
+
   // A node at this path, but not the one this device knows — deleted and recreated, or a fresh
   // adoption. **Content, not history, decides what happens next** (docs/07, #296).
   if (onServer) {
-    return s.dedup.get(meta.tag) === onServer.address
-      ? { kind: 'adopt', onServer }
-      : { kind: 'conflict', onServer };
+    if (s.dedup.get(meta.tag) === onServer.address) return { kind: 'adopt', onServer };
+    // Ours was deleted there and nothing was typed here, so there is no second version to keep.
+    if (known && policy.applyRemoteDeletes && known.plainHash === meta.plainHash) return { kind: 'pull', node: onServer };
+    return { kind: 'conflict', onServer };
   }
 
   // Nothing at this path on the server.
   if (known) {
-    // The node either moved or is gone, and which of those decides between a rename and a delete.
-    const movedTo = s.byNodeId.get(known.nodeId);
-    if (movedTo) return { kind: 'remote-rename', known, movedTo };
-
     // Gone entirely: deleted on the server, or lost to a restore. The policy knows which, and a
     // local edit worth keeping outranks either.
     const localChanged = known.plainHash !== meta.plainHash;

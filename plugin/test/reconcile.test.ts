@@ -128,6 +128,22 @@ describe('a node at this path that this device did not sync', () => {
     const s = situation({ known: knownNode({ nodeId: 'node-gone' }), onServer, dedup: new Map([['tag-local', 'addr-server']]) });
     assert.deepEqual(decide(s), { kind: 'adopt', onServer });
   });
+
+  it('follows its own node first when that one moved and another took its path', () => {
+    const movedTo = node({ path: 'Notes/b.md' });
+    const known = knownNode();
+    const s = situation({ known, onServer: node({ nodeId: 'node-other' }), byNodeId: new Map([['node-1', movedTo]]) });
+    assert.deepEqual(decide(s), { kind: 'remote-rename', known, movedTo });
+  });
+
+  it('gives way when its own node was deleted there and nothing was typed here', () => {
+    const onServer = node({ nodeId: 'node-other', address: 'addr-other' });
+    assert.deepEqual(decide(situation({ known: knownNode(), onServer })), { kind: 'pull', node: onServer });
+    const edited = knownNode({ plainHash: 'hash-before' });
+    assert.deepEqual(decide(situation({ known: edited, onServer })), { kind: 'conflict', onServer }, 'an edit is kept');
+    assert.deepEqual(decide(situation({ known: knownNode(), onServer, policy: AFTER_RESTORE })), { kind: 'conflict', onServer },
+      'an absence that proves nothing deletes nothing');
+  });
 });
 
 describe('nothing at this path on the server', () => {
