@@ -9,7 +9,8 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { openSyncCoordinator, type SyncCoordinatorDeps } from '../src/sync.js';
+import { ApiError } from '../src/api/client.js';
+import { openSyncCoordinator, RETRY_MS, type SyncCoordinatorDeps } from '../src/sync.js';
 import { openGate } from '../src/gate.js';
 import { openShareFlow } from '../src/share-flow.js';
 import type { SyncReport } from '../src/engine/engine.js';
@@ -302,6 +303,101 @@ describe('the sync coordinator', () => {
  * mention them (D-124); "not connected" and "locked" are told to nobody, because the ribbon and the
  * status bar already say exactly that, permanently and without interrupting.
  */
+describe('a pass that met a failure which ends by itself (issue #532)', () => {
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+  const refused = { errors: [{ path: 'a.md', message: '503 backup_in_progress', passing: true }] };
+
+  it('is followed by another until one meets none, saying the failure once', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const answers = [emptyReport(refused), emptyReport(refused), emptyReport({ pushed: [{ path: 'a.md' }] })];
+    let passes = 0;
+    const r = rig({ runPass: async () => answers[passes++] ?? emptyReport() });
+    openSyncCoordinator(r.deps).hint();
+    await settle();
+
+    t.mock.timers.tick(RETRY_MS - 1);
+    await settle();
+    assert.equal(passes, 1, 'not before the minute is out');
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(passes, 2);
+    t.mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(passes, 3);
+    t.mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 3, 'and it stops once a pass went through');
+    assert.equal(r.notices.filter((n) => n.includes('backup_in_progress')).length, 1);
+  });
+
+  it('is followed by another when the whole pass failed that way', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        if (++passes === 1) throw new ApiError(503, 'backup_in_progress', '');
+        return emptyReport();
+      },
+    });
+    await openSyncCoordinator(r.deps).run();
+    t.mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('is followed by nothing when the failure would only be met again', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        if (++passes === 1) return emptyReport({ errors: [{ path: 'a.md', message: '403 forbidden' }] });
+        throw new ApiError(403, 'account_frozen', '');
+      },
+    });
+    const sync = openSyncCoordinator(r.deps);
+    await sync.run();
+    t.mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 1);
+    await sync.run();
+    t.mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('gives its place to a pass that starts first', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let passes = 0;
+    const r = rig({ runPass: async () => emptyReport(++passes === 1 ? refused : {}) });
+    const sync = openSyncCoordinator(r.deps);
+    await sync.run();
+    await sync.run();
+    t.mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('starts nothing once the plugin unloads, during the pass or after it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    for (const during of [true, false]) {
+      let passes = 0;
+      const r = rig({
+        runPass: async () => {
+          passes++;
+          if (during) sync.stop();
+          return emptyReport(refused);
+        },
+      });
+      const sync = openSyncCoordinator(r.deps);
+      await sync.run();
+      sync.stop();
+      t.mock.timers.tick(RETRY_MS * 5);
+      await settle();
+      assert.equal(passes, 1);
+    }
+  });
+});
+
 describe('an unattended pass and its silences', () => {
   it('says nothing about not being connected — the ribbon already does', async () => {
     // The regression this pins: the notice was raised before the attended check, so an installed but

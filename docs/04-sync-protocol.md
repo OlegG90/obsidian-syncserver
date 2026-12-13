@@ -691,8 +691,8 @@ lost is uploaded as new.
 
 ### What starts a pass
 
-Three things, and none of them is a timer (issue #238). A timer syncs a vault nobody touched and misses
-the edit made a second after it fired.
+Four things, and none of them is an interval (issue #238). An interval syncs a vault nobody touched and
+misses the edit made a second after it fired.
 
 - **A person**, from the ribbon, the settings tab or the command palette.
 - **The server**, through the change-notification socket below: another device wrote, or a shared folder
@@ -701,6 +701,11 @@ the edit made a second after it fired.
   for its duration — so a burst of edits, a paste of forty files or a folder rename costs one pass. The
   period has to outlast the editor's own write: Obsidian saves a note about two seconds after typing
   stops, and *that save* is the change this counts from.
+- **A failure that ends by itself.** A pass that met one is followed by another a minute later, and so on
+  until one meets none (issue #532). Such a failure is a server that did not answer, or answered `429`,
+  `502`, `503` or `504` — a backup's refusal window ([08](08-backup-restore.md)) is the everyday case.
+  Nothing else brings that pass: the refused edit has already settled, and a server that refuses writes
+  keeps its connections. Any other refusal would be met again unchanged, so it starts nothing.
 
 **Nothing starts while an operation is already running**, which is what makes the client's own writes
 harmless. A pull writes files, those writes raise the same events, and a pass that could start on them

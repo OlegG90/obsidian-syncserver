@@ -19,6 +19,7 @@ import type { PassOptions, SyncReport } from './engine/engine.js';
 import { categories, eventSentence, priority, summary } from './engine/report.js';
 import type { SyncPhase } from './obsidian/status.js';
 import { exclusively, type Gate } from './gate.js';
+import { isPassing } from './api/client.js';
 import { errorText } from './error-text.js';
 import type { Unlock } from './unlock.js';
 
@@ -67,7 +68,7 @@ export interface SyncCoordinator {
    * answers them all.
    */
   hint(): void;
-  /** The plugin is unloading: a hint still waiting must not start a pass beside the next copy of it. */
+  /** The plugin is unloading: a hint or a retry still waiting must not start a pass beside the next copy of it. */
   stop(): void;
   /**
    * An unattended pass, started now if one can be — and whether a pass is now running.
@@ -81,6 +82,14 @@ export interface SyncCoordinator {
 
 /** What a pass calls itself while it holds the gate — and how `soon` recognises one in flight. */
 const A_SYNC = 'a sync';
+
+/**
+ * How long after a pass that met a passing failure the next one starts (docs/04, issue #532).
+ *
+ * A backup holds its window for minutes and the upload limit counts over one, so asking sooner mostly
+ * buys a second refusal — and every ask walks the server's tree.
+ */
+export const RETRY_MS = 60_000;
 
 export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator => {
   /**
@@ -108,6 +117,7 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
 
   /** The pass itself, run holding the gate; a failure ends in the `failed` phase and a notice, never a throw. */
   const passHoldingGate = async (attended: boolean, rescan: boolean): Promise<void> => {
+    clearTimeout(retry);
     try {
       const state = deps.sessionState();
       if (state === 'none') {
@@ -145,11 +155,24 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
       });
       deps.setPhase({ kind: 'idle', at: Date.now(), report });
       render(report, attended);
+      if (report.errors.some((failed) => failed.passing)) retryLater();
     } catch (e) {
       const message = errorText(e);
       deps.setPhase({ kind: 'failed', message, at: Date.now() });
       tellStanding([message], 10000, attended);
+      if (isPassing(e)) retryLater();
     }
+  };
+
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * Nothing else brings this pass: the edit that was refused has already settled, and a server that
+   * refuses writes keeps its connections, so no new one arrives. It goes the way of a hint — unattended,
+   * and behind whatever is running. A pass that starts first takes its place.
+   */
+  const retryLater = (): void => {
+    if (!stopped) retry = setTimeout(hint, RETRY_MS);
   };
 
   /** What `tellStanding` said last, to tell news from a repeat. */
@@ -232,6 +255,7 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
     hint,
     stop: () => {
       stopped = true;
+      clearTimeout(retry);
       unwatch();
     },
     soon: () => {

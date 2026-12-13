@@ -121,6 +121,18 @@ export class ApiError extends Error {
   }
 }
 
+/** Over a volume limit, or a server (or the proxy before it) that cannot answer at this moment. */
+const PASSING_STATUSES: readonly number[] = [429, 502, 503, 504];
+
+/**
+ * Whether a failure ends by itself, so the same request a little later may well succeed (docs/04).
+ *
+ * By status rather than by code: a proxy's `502` carries none of this server's codes, and a server
+ * that is being backed up, has lost its database or is starting says `503` to all three.
+ */
+export const isPassing = (e: unknown): boolean =>
+  e instanceof UnreachableError || (e instanceof ApiError && PASSING_STATUSES.includes(e.status));
+
 /** Never throws: a body that is not JSON is a refusal without fields, not a second failure. */
 const parseDetails = (body: string): Record<string, unknown> => {
   if (!body) return {};

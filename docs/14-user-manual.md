@@ -151,6 +151,10 @@ send what you changed here, even with *Sync after local changes* off.
 there was nothing to do. Anything that needs you — a conflict, a file that failed, an account over its
 limit — is still said, once, and the sync state is always on the ribbon icon.
 
+**A sync the server could not take right then is tried again by itself**, once a minute until it goes
+through. The usual reason is a backup: the server accepts no changes while one is being written, and the
+notice says `backup_in_progress`. There is nothing to press.
+
 ### When a sync misses a change you know you made
 
 A sync does not re-read a note whose size and modification time are both exactly what they were last
