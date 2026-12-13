@@ -104,13 +104,17 @@ const LOCK_WAIT_MS = 60_000;
 /**
  * Run one backup, or say that another is already running.
  *
- * **The window closes in a `finally`; the row is settled on both paths before it.** A run that
- * failed between the legs must not leave the server refusing writes — that is a backup taking
- * the whole installation down with it — so releasing the window cannot depend on which way the
- * run ended. The row is written in `try` and `catch` instead, because `finally` cannot tell
- * them apart and `ok` and `failed` are exactly what has to be told apart. A `running` row that
- * outlives its process is not settled here at all: `settleInterruptedRuns` clears it at the
- * next boot, since a dead process runs no `finally`.
+ * **The window closes before the row is settled, and the lock is let go after** (issue #536). A row
+ * that reads `ok` or `failed` is what a person, the console or a test waits for before writing, so
+ * the server has to be accepting writes by the time anybody can read it. The lock stays until the
+ * row and its record are written: the next backup, and the collector, begin after this one is done.
+ *
+ * Both arms shut the window, and the `finally` that releases the lock shuts it again: a run that
+ * failed between the legs must not leave the server refusing writes — that is a backup taking the
+ * whole installation down with it. The row is written in `try` and `catch` instead, because
+ * `finally` cannot tell `ok` from `failed` and that is exactly what has to be told apart. A
+ * `running` row that outlives its process is not settled here at all: `settleInterruptedRuns`
+ * clears it at the next boot, since a dead process runs no `finally`.
  */
 export const runBackup = async (
   db: Db,
@@ -196,8 +200,8 @@ export const runBackup = async (
     // is seconds, so anything past this is another backup or a session nobody will release,
     // and waiting on either is how a backup job becomes a hung process. The timeout is what
     // keeps `skipped` an honest answer instead of the usual one.
-    const release = await holdForBackup(lock, lockWaitMs);
-    if (!release) {
+    const hold = await holdForBackup(lock, lockWaitMs);
+    if (!hold) {
       const error = `the collector lock was still held after ${lockWaitMs}ms; another backup is probably running`;
       // A schedule that silently skips is a schedule that has stopped being one.
       warn(`backup skipped: ${error}`);
@@ -228,10 +232,13 @@ export const runBackup = async (
       const blobs = await legs.copyBlobs();
       await db.query(`UPDATE backup_runs SET blobs_done_at = now() WHERE id = $1`, [id]);
 
-      // **Settled here, checked afterwards** (#225). The copy is written and cannot change, so the
-      // window has nothing left to protect and every moment it stays open is a write turned away.
-      // The row is briefly `ok` with nothing recorded about its wholeness, which is exactly the state
-      // it is in — and the same state a caller that passes no `openCopy` leaves it in for good.
+      // The copy is written and cannot change, so the window has nothing left to protect and every
+      // moment it stays open is a write turned away. Before the row, not after (issue #536).
+      hold.closeWindow();
+
+      // **Settled here, checked afterwards** (#225). The row is briefly `ok` with nothing recorded
+      // about its wholeness, which is exactly the state it is in — and the same state a caller that
+      // passes no `openCopy` leaves it in for good.
       await db.query(
         `UPDATE backup_runs
             SET window_closed_at = now(), finished_at = now(), status = 'ok',
@@ -252,6 +259,7 @@ export const runBackup = async (
       };
       return out;
     } catch (e) {
+      hold.closeWindow();
       const message = e instanceof Error ? e.message : String(e);
       warn(`backup ${id} FAILED after ${Date.now() - openedAt}ms: ${message}`);
       await db.query(
@@ -263,7 +271,7 @@ export const runBackup = async (
       await writeRecord(db, id, warn);
       return { id, status: 'failed' as const, error: message };
     } finally {
-      await release();
+      await hold.release();
     }
   });
 

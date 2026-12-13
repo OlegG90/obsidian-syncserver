@@ -50,12 +50,12 @@ after(async () => {
 /** Run `fn` with the window open, exactly as a backup holds it, and shut it whatever happens. */
 const duringABackup = (fn: () => Promise<void>): Promise<void> =>
   db.session(async (lock) => {
-    const release = await holdForBackup(lock, 5_000);
-    assert.ok(release, 'the window opened');
+    const hold = await holdForBackup(lock, 5_000);
+    assert.ok(hold, 'the window opened');
     try {
       await fn();
     } finally {
-      await release();
+      await hold.release();
     }
   });
 

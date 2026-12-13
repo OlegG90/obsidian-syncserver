@@ -8,10 +8,11 @@
  * hook read to refuse writes.
  *
  * **The boolean is the part that could go wrong.** The refusal window is a sub-interval of holding the
- * lock for a backup — it opens after the lock is granted and closes in the same `finally` that releases
- * it. Two variables for one interval is two things to keep in step, and a `windowOpen` left true by a
- * path that forgot it is a server refusing every write until it restarts. Here, the window IS the hold:
- * `release()` closes both or neither.
+ * lock for a backup — it opens when the lock is granted and never outlives it. Two variables for one
+ * interval is two things to keep in step, and a `windowOpen` left true by a path that forgot it is a
+ * server refusing every write until it restarts. Here, the window belongs to the hold: `release()` closes
+ * both, whatever came before it. A backup may shut the window sooner, with `closeWindow()`, and go on
+ * holding the lock while it writes down how the run ended (issue #536).
  *
  * **Two acquisitions, deliberately different, and each is a decision** (docs/08):
  *
@@ -39,18 +40,40 @@ export const SCHEMA_LOCK_ID = INTERLOCK_ID + 1;
 /** Let go of the lock, and of the window if this hold opened one. */
 export type Release = () => Promise<void>;
 
+/** The lock as a backup holds it, with the refusal window open. */
+export interface BackupHold {
+  /** Accept writes again and keep the lock. `release` does this too, so forgetting it costs time, not writes. */
+  closeWindow(): void;
+  release: Release;
+}
+
 let windowOpen = false;
 
 /** Whether writes are being refused right now — the one question the HTTP hook asks (D-114). */
 export const inRefusalWindow = (): boolean => windowOpen;
 
+/** Open the window over a lock this connection has just been granted. */
+const openWindow = (lock: PoolClient): BackupHold => {
+  windowOpen = true;
+  const closeWindow = (): void => {
+    windowOpen = false;
+  };
+  return {
+    closeWindow,
+    release: async () => {
+      closeWindow();
+      await lock.query('SELECT pg_advisory_unlock($1)', [INTERLOCK_ID]);
+    },
+  };
+};
+
 /**
  * Take the lock for a backup, waiting up to `waitMs`, and open the refusal window.
  *
- * @returns how to let go, or `undefined` when the wait ran out — which the caller reports as `skipped`
+ * @returns the hold, or `undefined` when the wait ran out — which the caller reports as `skipped`
  *   rather than swallowing, because a schedule that silently skips has stopped being one.
  */
-export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<Release | undefined> => {
+export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<BackupHold | undefined> => {
   // **Zero means "do not wait", and `lock_timeout = 0` means the opposite of that** — it turns
   // the timeout OFF, so the statement blocks for ever. A scheduled run asks for exactly this
   // case (D-141): the moment it arrives on a busy server is a moment to let go of. So zero
@@ -59,11 +82,7 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<R
   if (waitMs <= 0) {
     const got = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [INTERLOCK_ID]);
     if (!got.rows[0]?.ok) return undefined;
-    windowOpen = true;
-    return async () => {
-      windowOpen = false;
-      await lock.query('SELECT pg_advisory_unlock($1)', [INTERLOCK_ID]);
-    };
+    return openWindow(lock);
   }
   await lock.query(`SET lock_timeout = ${waitMs}`);
   try {
@@ -76,11 +95,7 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<R
     // there next. The timeout is this function's to set, so it is this function's to take back.
     await lock.query('SET lock_timeout = DEFAULT');
   }
-  windowOpen = true;
-  return async () => {
-    windowOpen = false;
-    await lock.query('SELECT pg_advisory_unlock($1)', [INTERLOCK_ID]);
-  };
+  return openWindow(lock);
 };
 
 /** Take the lock for a collector pass, or don't. No window: a sweep refuses nobody. */
