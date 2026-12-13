@@ -207,8 +207,9 @@ Four things worth knowing before you turn it on:
 - **retention only sweeps what the schedule took.** A copy you took by hand stays until you remove it.
   Beside the number, the card says how many scheduled copies are on disk, what they take, and what the
   number you have typed would remove after the next run — read it before saving a smaller one;
-- a run that arrives while a backup, a restore or a collector pass is busy is **skipped**, not queued, and
-  says so in the history;
+- a run that arrives while another backup is being taken is **skipped**, not queued, and says so in the
+  history. One that arrives during the server's own cleanup waits up to ten minutes for it, and your
+  devices can write meanwhile;
 - a moment missed by more than six hours — the server was off — is **recorded as missed** rather than
   taken late, and the console shows a banner if nothing answered the last moment it was due.
 

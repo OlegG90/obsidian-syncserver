@@ -13,6 +13,7 @@ import {
   claimDue,
   lastDue,
   nextRun,
+  owedMoment,
   readSchedule,
   saveSchedule,
   scheduleProblem,
@@ -22,7 +23,7 @@ import {
 import { OVERDUE_MS, scheduleView, sweepScheduledCopies, takeScheduledBackup } from '../src/backup-scheduler.js';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
-import type { Legs } from '../src/backup.js';
+import { backupInProgress, runBackup, type Legs } from '../src/backup.js';
 import { holdForCollector } from '../src/interlock.js';
 
 const EVERY_DAY: BackupSchedule = { enabled: true, time: '02:00', days: [0, 1, 2, 3, 4, 5, 6], zone: 'UTC', keep: 7 };
@@ -183,34 +184,125 @@ describe('what a scheduled run records', () => {
     assert.match(rows[0]!.error, /missed/);
   });
 
-  it('gives up rather than queueing when the interlock is held, and says why', async () => {
+  /** The 02:00 of this day is owed from here on, and `JUST_DUE` is the first tick to see it. */
+  const JUST_DUE = new Date('2026-03-10T02:00:30Z');
+  const oweTwoOClock = async (): Promise<void> => {
     await clean();
     await saveSchedule(db, { ...EVERY_DAY }, new Date('2026-03-10T01:00:00Z'));
+  };
 
-    // Somebody else's pass or backup owns the lock. The console's button would wait a minute
-    // for it; the schedule waits none, because nobody is standing there and the next moment
-    // is already on the calendar.
-    const held = await new Promise<() => void>((ready) => {
-      void db.session(async (lock) => {
+  const gate = (): { opened: Promise<void>; open: () => void } => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { opened, open };
+  };
+
+  /** Legs of a backup that goes on until `finish` is called. */
+  const slowDump = (): { legs: Legs; finish: () => void } => {
+    const { opened, open } = gate();
+    return { legs: { ...quiet, dumpDatabase: async () => (await opened, { bytes: 1 }) }, finish: open };
+  };
+
+  /** Hold the lock the way a collector pass does, until the returned function is called. */
+  const passUnderway = async (): Promise<() => Promise<void>> => {
+    const { opened: finished, open: finish } = gate();
+    let session!: Promise<void>;
+    await new Promise<void>((ready, refused) => {
+      session = db.session(async (lock) => {
         const release = await holdForCollector(lock);
         assert.ok(release, 'the test needs the lock it is about to hold against the schedule');
-        await new Promise<void>((done) => ready(() => void done()));
+        ready();
+        await finished;
         await release();
       });
+      session.catch(refused);
     });
+    return async () => {
+      finish();
+      await session;
+    };
+  };
 
-    const began = Date.now();
-    const out = await takeScheduledBackup(db, deps, new Date('2026-03-10T02:00:30Z'), hush);
-    const took = Date.now() - began;
-    held();
-
-    assert.equal(out, 'busy');
-    assert.ok(took < 10_000, `waited ${took}ms — a scheduled run must not queue behind the lock`);
-    const row = await db.one<{ status: string; error: string }>(
-      `SELECT status::text AS status, error FROM backup_runs ORDER BY started_at DESC LIMIT 1`,
+  const lastRun = () =>
+    db.one<{ status: string; error: string | null }>(
+      `SELECT status::text AS status, error FROM backup_runs ORDER BY id DESC LIMIT 1`,
     );
+
+  // 02:00:30 is the pass that started on the same tick; 03:30 is the first pass of a server that was off
+  // at 02:00 and is catching the moment up.
+  for (const [when, now] of [
+    ['at its moment', JUST_DUE],
+    ['while catching up after a start', new Date('2026-03-10T03:30:00Z')],
+  ] as const) {
+    it(`takes the copy once a collector pass it met ${when} is over, refusing no writes meanwhile`, async () => {
+      await oweTwoOClock();
+      const passEnds = await passUnderway();
+      const run = takeScheduledBackup(db, deps, now, hush);
+      try {
+        const early = await Promise.race([run, new Promise((r) => setTimeout(() => r('waiting'), 300))]);
+        assert.equal(early, 'waiting', 'the run neither gave up nor went ahead');
+        assert.equal(backupInProgress(), false, 'the window is not open while the run waits');
+        assert.ok(await owedMoment(db, now), 'a server stopped here still owes the moment');
+      } finally {
+        await passEnds();
+      }
+      assert.equal(await run, 'ok');
+      assert.equal((await lastRun())?.status, 'ok');
+    });
+  }
+
+  it('gives up on a lock nobody lets go of, and does not call it a backup', async () => {
+    await oweTwoOClock();
+    const passEnds = await passUnderway();
+    try {
+      const out = await takeScheduledBackup(db, { ...deps, passWaitMs: 50 }, JUST_DUE, hush);
+      assert.equal(out, 'busy');
+    } finally {
+      await passEnds();
+    }
+    const row = await lastRun();
     assert.equal(row?.status, 'skipped');
-    assert.match(row!.error, /lock/);
+    assert.match(row!.error!, /^a collector pass, or a session outside this server, still held/);
+  });
+
+  it('does not wait for another backup, and says that is what it met', async () => {
+    await oweTwoOClock();
+    const dump = slowDump();
+    let manual!: Promise<unknown>;
+    await new Promise<void>((started) => {
+      manual = runBackup(db, dump.legs, '/backups', { log: hush, onStarted: () => started() });
+    });
+    try {
+      const began = Date.now();
+      const out = await takeScheduledBackup(db, deps, JUST_DUE, hush);
+      assert.equal(out, 'busy');
+      assert.ok(Date.now() - began < 10_000, 'the other backup is still going, so a wait would have run out instead');
+      const row = await lastRun();
+      assert.equal(row?.status, 'skipped');
+      assert.match(row!.error!, /^another backup was being taken/);
+    } finally {
+      dump.finish();
+      await manual;
+    }
+  });
+
+  it('takes no second copy when a backup somebody asked for begins while it waits for a pass', async () => {
+    await oweTwoOClock();
+    const dump = slowDump();
+    const passEnds = await passUnderway();
+    // The button first, so it is the one that gets the lock when the pass lets go of it.
+    const manual = runBackup(db, dump.legs, '/backups', { log: hush });
+    const scheduled = takeScheduledBackup(db, deps, JUST_DUE, hush);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await passEnds();
+      assert.equal(await scheduled, 'busy');
+    } finally {
+      dump.finish();
+      await manual;
+    }
+    const copies = await db.query(`SELECT 1 FROM backup_runs WHERE status = 'ok'`);
+    assert.equal(copies.length, 1);
   });
 
   it('does nothing at all when nothing is due', async () => {

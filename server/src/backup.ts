@@ -30,7 +30,7 @@ import { basename, join, resolve } from 'node:path';
 import { copyAt, readHalves, whatIsMissing } from './backup-copy.js';
 import { writeRecord } from './backup-record.js';
 import type { Db } from './db.js';
-import { holdForBackup, inRefusalWindow } from './interlock.js';
+import { backupUnderway, holdForBackup, inRefusalWindow } from './interlock.js';
 import { openStore, storageKeyFor } from './blobs/store.js';
 import type { BackupRun } from '@syncserver/shared';
 
@@ -120,7 +120,7 @@ const takeTheCopy = async (
   return { bytes: dumped.bytes + blobs.bytes, count: blobs.count };
 };
 
-/** How long a run waits for the collector's lock before calling itself skipped. */
+/** How long a run waits for the collector's lock before calling itself skipped, unless its caller says otherwise. */
 const LOCK_WAIT_MS = 60_000;
 
 /**
@@ -222,13 +222,17 @@ export const runBackup = async (
     // not happen — and a scheduled copy nobody took is a worse outcome than one that waited a
     // few seconds for a collector.
     //
-    // Bounded, because "blocking" and "for ever" are not the same promise: a collector pass
-    // is seconds, so anything past this is another backup or a session nobody will release,
-    // and waiting on either is how a backup job becomes a hung process. The timeout is what
-    // keeps `skipped` an honest answer instead of the usual one.
+    // Bounded, because "blocking" and "for ever" are not the same promise: a session nobody will
+    // release is how a backup job becomes a hung process. The timeout is what keeps `skipped` an
+    // honest answer instead of the usual one.
     const hold = await holdForBackup(lock, lockWaitMs);
     if (!hold) {
-      const error = `the collector lock was still held after ${lockWaitMs}ms; another backup is probably running`;
+      // The two holders ask for different things of whoever reads this: another backup is a copy being
+      // taken anyway, while anything else is a pass that ran long or a session somebody left open.
+      const error = backupUnderway()
+        ? 'another backup was being taken, so this one did not start'
+        : 'a collector pass, or a session outside this server, still held the backup lock, so this one did not ' +
+          'start; if it keeps happening, look for a database session left open by a manual backup';
       // A schedule that silently skips is a schedule that has stopped being one.
       warn(`backup skipped: ${error}`);
       return { status: 'skipped' as const, error };

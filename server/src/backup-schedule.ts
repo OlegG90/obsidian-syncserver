@@ -234,6 +234,16 @@ export const writeSchedule = async (c: PoolClient, s: BackupSchedule, now = new 
 export const saveSchedule = async (db: Db, s: BackupSchedule, now = new Date()): Promise<void> =>
   db.tx(async (c) => writeSchedule(c, s, now));
 
+/** The moment this schedule owes and nobody has claimed, if there is one. Looks, and changes nothing. */
+export const owedMoment = async (db: Db, now = new Date()): Promise<{ due: Date; late: boolean } | undefined> => {
+  const s = await readSchedule(db);
+  if (!s.enabled) return undefined;
+  const due = lastDue(s, now);
+  if (!due) return undefined;
+  if (s.lastScheduledFor && s.lastScheduledFor.getTime() >= due.getTime()) return undefined;
+  return { due, late: now.getTime() - due.getTime() > CATCH_UP_MS };
+};
+
 /**
  * Claim the moment this schedule owes, if it owes one — the whole of "does a backup start now".
  *
@@ -247,19 +257,15 @@ export const saveSchedule = async (db: Db, s: BackupSchedule, now = new Date()):
  * rather than opening a window at a time nobody chose.
  */
 export const claimDue = async (db: Db, now = new Date()): Promise<{ due: Date; late: boolean } | undefined> => {
-  const s = await readSchedule(db);
-  if (!s.enabled) return undefined;
-  const due = lastDue(s, now);
-  if (!due) return undefined;
-  if (s.lastScheduledFor && s.lastScheduledFor.getTime() >= due.getTime()) return undefined;
+  const owed = await owedMoment(db, now);
+  if (!owed) return undefined;
 
   const claimed = await db.one<{ ok: boolean }>(
     `UPDATE backup_schedule SET last_scheduled_for = $1
       WHERE only_row AND enabled
         AND (last_scheduled_for IS NULL OR last_scheduled_for < $1)
       RETURNING true AS ok`,
-    [due],
+    [owed.due],
   );
-  if (!claimed) return undefined;
-  return { due, late: now.getTime() - due.getTime() > CATCH_UP_MS };
+  return claimed ? owed : undefined;
 };
