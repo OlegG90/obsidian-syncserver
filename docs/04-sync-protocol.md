@@ -1082,6 +1082,18 @@ and it does not take an attacker, just a client stuck in a retry loop.
 Every limit above is enforced by the running server or by the collector; the defaults are
 what a family-sized server runs with.
 
+### Downloading in parts
+
+**A client asks for a blob one part at a time**, with `Range`, in parts of the size an upload uses (8 MB).
+Obsidian's request API hands over a whole answer at once, and on Android it carries that answer as one base64
+string on a heap of 256 MB. An answer that does not fit ends Obsidian rather than the request: no plugin code
+sees the error. The pass ends with it, and so would every later one that reached the same file (issue #549).
+
+The first answer's `Content-Range` says how long the blob is, so nothing is asked beforehand, and a blob of one
+part costs one request as before. A part that does not continue the one before it fails that file; one that
+answers `404` is the ordinary "no live reference", whichever part it was. `Range` may be dropped on the way, and
+a `200` is then the whole blob.
+
 ### Resumable upload
 
 A note is a few kilobytes and a scanned PDF is not. One `POST` per blob is right for the

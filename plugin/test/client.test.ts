@@ -354,3 +354,83 @@ describe('SyncClient keeps a pairing waiting through a backup', () => {
     );
   });
 });
+
+describe('SyncClient never asks for a whole file at once (issue #549)', () => {
+  const PART = 8 * 1024 * 1024;
+  const ADDRESS = 'a'.repeat(64);
+
+  /** A server holding one blob, answering `Range` the way the real one does, or as `answer` says instead. */
+  const holding = (blob: Uint8Array, answer: (n: number) => HttpResponse | undefined = () => undefined) => {
+    const asked: string[] = [];
+    const sizes: number[] = [];
+    const transport: Transport = async (req) => {
+      const range = req.headers['range'] ?? 'everything';
+      asked.push(range);
+      const instead = answer(asked.length);
+      if (instead) return instead;
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(range) ?? [];
+      const bytes = from === undefined ? blob : blob.slice(Number(from), Number(to) + 1);
+      sizes.push(bytes.length);
+      return {
+        status: from === undefined ? 200 : 206,
+        headers: from === undefined ? {} : { 'content-range': `bytes ${from}-${Number(from) + bytes.length - 1}/${blob.length}` },
+        text: () => '',
+        bytes,
+      };
+    };
+    return { client: new SyncClient('http://x', transport), asked, sizes };
+  };
+  /** Bytes that differ from one part to the next, so that parts put together wrongly do not compare equal. */
+  const blobOf = (size: number) => Uint8Array.from({ length: size }, (_, i) => (i * 31 + (i >> 16)) & 0xff);
+
+  it('puts a large one together from parts, none of them over the part size', async () => {
+    const blob = blobOf(2 * PART + 5);
+    const { client, sizes } = holding(blob);
+
+    const back = await client.getBlob(ADDRESS);
+
+    assert.ok(back && Buffer.from(back).equals(Buffer.from(blob)), 'the same bytes, in the same order');
+    assert.deepEqual(sizes, [PART, PART, 5]);
+  });
+
+  it('asks once for a file that fits one part, the last one that does included', async () => {
+    for (const size of [1, PART]) {
+      const { client, asked } = holding(blobOf(size));
+      assert.equal((await client.getBlob(ADDRESS))?.length, size);
+      assert.equal(asked.length, 1, `${size} bytes`);
+    }
+  });
+
+  it('takes the whole file from something in between that drops Range', async () => {
+    const blob = blobOf(100);
+    const { client, asked } = holding(blob, () => ({ status: 200, headers: {}, text: () => '', bytes: blob }));
+    assert.deepEqual(await client.getBlob(ADDRESS), blob);
+    assert.equal(asked.length, 1);
+  });
+
+  it('answers as for any blob it no longer holds when the reference goes between two parts', async () => {
+    const { client } = holding(blobOf(PART + 1), (n) => (n === 2 ? fail(404, 'not_found') : undefined));
+    assert.equal(await client.getBlob(ADDRESS), undefined);
+  });
+
+  it('refuses a part that is not the one it asked for, rather than putting it in the file', async () => {
+    const part = (contentRange: string | undefined, length: number): HttpResponse => ({
+      status: 206,
+      headers: contentRange === undefined ? {} : { 'content-range': contentRange },
+      text: () => '',
+      bytes: new Uint8Array(length),
+    });
+    const wrong = {
+      'the first part again': part(`bytes 0-${PART - 1}/${PART + 1}`, PART),
+      'another length': part(`bytes ${PART}-${PART}/${PART + 2}`, 1),
+      'more than is left': part(`bytes ${PART}-${PART}/${PART + 1}`, 2),
+      'nothing at all': part(`bytes ${PART}-${PART}/${PART + 1}`, 0),
+      'no word on where it belongs': part(undefined, 1),
+    };
+    for (const [what, second] of Object.entries(wrong)) {
+      const { client, asked } = holding(blobOf(PART + 1), (n) => (n === 2 ? second : undefined));
+      await assert.rejects(client.getBlob(ADDRESS), /does not follow the one before it/, what);
+      assert.equal(asked.length, 2, `${what}: and it does not go on asking`);
+    }
+  });
+});

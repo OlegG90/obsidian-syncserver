@@ -357,8 +357,10 @@ describe('a vault, end to end', () => {
     const sealed = sealBlob(big);
 
     let puts = 0;
+    let gets = 0;
     let breakAfter = Infinity;
     const flaky: Transport = async (req) => {
+      if (req.method === 'GET') gets++;
       if (req.method === 'PUT' && req.url.includes('/parts/')) {
         puts++;
         if (puts > breakAfter) throw new Error('the connection dropped');
@@ -402,6 +404,10 @@ describe('a vault, end to end', () => {
 
     const back = (await client.getBlob(sealed.sha256))!;
     assert.equal(back.length, sealed.bytes.length, 'the assembled blob is the length it claims');
+    // And down the same way: the client under `small` asks this server for 512 bytes at a time.
+    gets = 0;
+    assert.deepEqual(await small.getBlob(sealed.sha256), back, 'the same blob in parts as whole');
+    assert.equal(gets, Math.ceil(sealed.bytes.length / 512), 'one request for each part');
     const envelope = (await client.blobKeys(vaultId, [sealed.sha256])).get(sealed.sha256)![0]!;
     assert.deepEqual(openBlob(unwrapContentKey(kv, envelope.wrappedKey), back), big);
   });

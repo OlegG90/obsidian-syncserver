@@ -338,7 +338,7 @@ export class SyncClient {
     /**
      * The part size of a resumable upload, and by that fact the threshold above which one
      * is used at all — docs/04 makes them one number, because a one-part resumable upload
-     * costs a retry exactly what a retried `POST` costs.
+     * costs a retry exactly what a retried `POST` costs. A download asks for as much at a time.
      *
      * The server enforces this as a **ceiling**, so a smaller value is always legal; a test
      * lowers it to exercise several parts without moving megabytes.
@@ -923,12 +923,42 @@ export class SyncClient {
     return JSON.parse(done.text()) as { sha256: string; size: number };
   }
 
-  /** `undefined` for 404, which here means "you hold no live reference to it" (D-20), not "it is gone". */
+  /**
+   * `undefined` for 404, which here means "you hold no live reference to it" (D-20), not "it is gone".
+   *
+   * **Never asked for whole** (docs/04, issue #549). On Android `requestUrl` carries an answer to the
+   * page as one base64 string on a heap of 256 MB, and running out there ends Obsidian: the error is on a
+   * thread of the app's own, where nothing here can catch it.
+   */
   async getBlob(sha256: string): Promise<Uint8Array | undefined> {
-    const res = await this.send({ method: 'GET', path: `/blobs/${sha256}`, headers: {}, timeoutMs: BLOB_TIMEOUT_MS });
-    if (res.status === 404) return undefined;
-    if (res.status !== 200) throw refused(res);
-    return res.bytes;
+    let whole: Uint8Array | undefined;
+    let got = 0;
+    do {
+      const res = await this.send({
+        method: 'GET',
+        path: `/blobs/${sha256}`,
+        headers: { range: `bytes=${got}-${got + this.partBytes - 1}` },
+        timeoutMs: BLOB_TIMEOUT_MS,
+      });
+      if (res.status === 404) return undefined;
+      // `Range` is a request, not an order: something in between may drop it and send everything.
+      if (res.status === 200) return res.bytes;
+      if (res.status !== 206) throw refused(res);
+
+      const said = res.headers['content-range'] ?? '';
+      const [, start, total] = /^bytes (\d+)-\d+\/(\d+)$/.exec(said) ?? [];
+      const size = whole?.length ?? Number(total);
+      if (Number(start) !== got || Number(total) !== size || res.bytes.length === 0 || got + res.bytes.length > size) {
+        throw new Error(`the server sent a part of a file that does not follow the one before it (${said || 'no Content-Range'})`);
+      }
+      // The ordinary note: one part is all of it, and there is nothing to put together.
+      if (res.bytes.length === size) return res.bytes;
+
+      whole ??= new Uint8Array(size);
+      whole.set(res.bytes, got);
+      got += res.bytes.length;
+    } while (got < whole.length);
+    return whole;
   }
 
   /**
