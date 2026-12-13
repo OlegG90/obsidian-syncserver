@@ -234,9 +234,21 @@ interface PassContext {
   knownBefore: ReadonlySet<string>;
   /** Share root → whether `knownBefore` held any of its files: asked once per share, not once per file. */
   sharesKnown: Map<string, boolean>;
+  /** `state` holds something the store does not yet — see `record`. */
+  unrecorded: boolean;
+  /** When this pass last put `state` in the store; 0 while it has not. */
+  recordedAt: number;
   state: VaultState;
   report: SyncReport;
 }
+
+/**
+ * How often a running pass may write down what it has done.
+ *
+ * Not after every file: the state is one document, megabytes of it on a large vault, and a first sync
+ * touches every file there is.
+ */
+export const RECORD_MS = 2_000;
 
 export class SyncEngine {
   constructor(
@@ -473,6 +485,7 @@ export class SyncEngine {
       state, report, rootNodeId, vaultScopeId,
       shareScopes,
       vanished: new Map(), handled: new Set(), queue: [], crossed: [], knownBefore: new Set(Object.keys(state.nodes)), sharesKnown: new Map(),
+      unrecorded: false, recordedAt: 0,
     };
 
     if (epoch === 'reset') {
@@ -481,6 +494,11 @@ export class SyncEngine {
       await this.store.save(ctx.state);
       return ctx.report;
     }
+
+    // A first pass has no cursor to keep, and what it records along the way needs one: entries with no
+    // provenance would be read against whatever server the next pass meets, a restored one included.
+    // Any other pass keeps the cursor it came with until it is done (`record`).
+    ctx.state.cursor ??= cursor;
 
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
     // plus a new path holding the same bytes, and the pairing has to be decided BEFORE the
@@ -513,11 +531,15 @@ export class SyncEngine {
     while (ctx.queue.length) {
       const file = ctx.queue.shift()!;
       ctx.handled.add(file.path);
+      const known = ctx.state.nodes[file.path];
       try {
         await this.reconcileLocal(file, ctx);
       } catch (e) {
         ctx.report.errors.push({ path: file.path, message: errorText(e) });
       }
+      // Every entry is replaced whole, so a different object is a file this pass did something about.
+      if (ctx.state.nodes[file.path] !== known) ctx.unrecorded = true;
+      await this.record(ctx);
       // After the file, including after a failed one: progress is how far the walk has got, not how
       // much of it went well, and a pass that stalled its counter on the first error would look
       // wedged exactly when somebody is watching to find out whether it is.
@@ -590,6 +612,22 @@ export class SyncEngine {
     // means no node has been written, moved or removed since this cursor — so the tree cannot have
     // changed either, which is what lets the last walk be reused (issue #252, `tree-cache.ts`).
     return { epoch: 'continuous', events: res.events, quiet: res.changes.length === 0 && !res.has_more };
+  }
+
+  /**
+   * Put what the pass has done so far in the store, at most every `RECORD_MS` (issue #533).
+   *
+   * The app can be killed at any await, and a phone does it routinely. By then the pulled files are on
+   * disk, and one the store does not describe reads as an edit made here.
+   *
+   * **The cursor is not moved**, because it speaks for the whole pass: it is how the next one learns
+   * that the server was restored, and a pass cut short has files it never got to under that policy.
+   */
+  private async record(ctx: PassContext): Promise<void> {
+    if (!ctx.unrecorded || Date.now() - ctx.recordedAt < RECORD_MS) return;
+    await this.store.save(ctx.state);
+    ctx.unrecorded = false;
+    ctx.recordedAt = Date.now();
   }
 
   /**
@@ -1376,9 +1414,11 @@ export class SyncEngine {
           ...(await this.hintFor(node.path)),
         };
         ctx.report.pulled.push(this.arrival(node, ctx));
+        ctx.unrecorded = true;
       } catch (e) {
         ctx.report.errors.push({ path: node.path, message: errorText(e) });
       }
+      await this.record(ctx);
     }
   }
 
