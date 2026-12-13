@@ -84,9 +84,9 @@ advisory lock under key `0x53594E43` for the duration of a pass, and skips the p
 it.** So the backup takes the same lock, in one psql session held open across the whole window:
 
 ```sql
-SELECT pg_advisory_lock(1398362179);   -- 0x53594E43; blocks until a pass in progress finishes
+SELECT pg_advisory_lock(0x53594E43);   -- blocks until a pass in progress finishes
 -- take the dump and copy the blobs here
-SELECT pg_advisory_unlock(1398362179);
+SELECT pg_advisory_unlock(0x53594E43);
 ```
 
 The blocking form matters: it waits for a pass already running, so the window is clean from the moment the
