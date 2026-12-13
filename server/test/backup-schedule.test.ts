@@ -13,6 +13,7 @@ import {
   claimDue,
   lastDue,
   nextRun,
+  owedMoment,
   readSchedule,
   saveSchedule,
   scheduleProblem,
@@ -204,20 +205,6 @@ describe('what a scheduled run records', () => {
     };
   };
 
-  /** Resolves once some session is queued for an advisory lock, so a test need not guess how long that takes. */
-  const somebodyWaits = async (): Promise<void> => {
-    for (let i = 0; i < 200; i++) {
-      const waiting = await db.one(
-        `SELECT 1 AS x FROM pg_locks
-          WHERE locktype = 'advisory' AND NOT granted
-            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-      );
-      if (waiting) return;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.fail('nobody waited for the lock');
-  };
-
   const lastRun = () =>
     db.one<{ status: string; error: string | null }>(
       `SELECT status::text AS status, error FROM backup_runs ORDER BY id DESC LIMIT 1`,
@@ -235,8 +222,10 @@ describe('what a scheduled run records', () => {
       const passEnds = await passUnderway();
       const run = takeScheduledBackup(db, deps, new Date(now), hush);
       try {
-        await somebodyWaits();
+        const early = await Promise.race([run, new Promise((r) => setTimeout(() => r('waiting'), 300))]);
+        assert.equal(early, 'waiting', 'the run neither gave up nor went ahead');
         assert.equal(backupInProgress(), false, 'the window is not open while the run waits');
+        assert.ok(await owedMoment(db, new Date(now)), 'a server stopped here still owes the moment');
       } finally {
         await passEnds();
       }
@@ -257,7 +246,7 @@ describe('what a scheduled run records', () => {
     }
     const row = await lastRun();
     assert.equal(row?.status, 'skipped');
-    assert.match(row!.error!, /^a collector pass, or a session outside this server, still held the lock/);
+    assert.match(row!.error!, /^a collector pass, or a session outside this server, still held/);
   });
 
   it('does not wait for another backup, and says that is what it met', async () => {
@@ -271,16 +260,39 @@ describe('what a scheduled run records', () => {
       manual = runBackup(db, slow, '/backups', { log: hush, onStarted: () => started() });
     });
     try {
-      // Waiting would hang here: the other backup ends only after this call has returned.
+      const began = Date.now();
       const out = await takeScheduledBackup(db, deps, new Date('2026-03-10T02:00:30Z'), hush);
       assert.equal(out, 'busy');
+      assert.ok(Date.now() - began < 10_000, 'the other backup is still going, so a wait would have run out instead');
       const row = await lastRun();
       assert.equal(row?.status, 'skipped');
-      assert.match(row!.error!, /^another backup still held the lock/);
+      assert.match(row!.error!, /^another backup was being taken/);
     } finally {
       finishDump();
       await manual;
     }
+  });
+
+  it('takes no second copy when a backup somebody asked for begins while it waits for a pass', async () => {
+    await clean();
+    await saveSchedule(db, { ...EVERY_DAY }, new Date('2026-03-10T01:00:00Z'));
+    let finishDump!: () => void;
+    const dumping = new Promise<void>((resolve) => (finishDump = resolve));
+    const slow: Legs = { ...quiet, dumpDatabase: async () => (await dumping, { bytes: 1 }) };
+    const passEnds = await passUnderway();
+    // The button first, so it is the one that gets the lock when the pass lets go of it.
+    const manual = runBackup(db, slow, '/backups', { log: hush });
+    const scheduled = takeScheduledBackup(db, deps, new Date('2026-03-10T02:00:30Z'), hush);
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      await passEnds();
+      assert.equal(await scheduled, 'busy');
+    } finally {
+      finishDump();
+      await manual;
+    }
+    const copies = await db.query(`SELECT 1 FROM backup_runs WHERE status = 'ok'`);
+    assert.equal(copies.length, 1);
   });
 
   it('does nothing at all when nothing is due', async () => {

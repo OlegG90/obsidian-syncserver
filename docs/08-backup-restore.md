@@ -255,8 +255,10 @@ starting them would be wrong:
 - **It waits for a collector pass, and not for another backup.** A pass ends by itself, and meeting one is
   ordinary: both run off timers that start with the server, and a server makes its first pass as it starts,
   a minute before it catches up a moment it was off for. So the run waits up to ten minutes for the lock,
-  while writes go on being accepted, because the window opens only once the lock is granted. Another backup
-  is a copy already being taken, so the run does not wait for it. A run that gives up is recorded as
+  while writes go on being accepted, because the window opens only once the lock is granted. It claims its
+  moment after the wait, so a server stopped meanwhile still owes it. Another backup this server is taking,
+  or begins to take during the wait, is a copy already being made, so the run does not wait for it. One
+  taken by hand from psql holds the same lock and looks like a pass. A run that gives up is recorded as
   `skipped`, with what held the lock; the next moment is already on the schedule.
 - **A late server does not catch up by day.** A moment missed by more than six hours — the server was not
   running — is recorded as missed rather than taken at a time nobody chose, because the window refuses

@@ -272,8 +272,8 @@ describe('the window a backup takes', () => {
   });
 
   it('gives up rather than hanging when the lock is never released', async () => {
-    // Bounded blocking: a collector pass is seconds, so a wait past the timeout is another
-    // session nobody will release — and a backup job that hangs on it is how a nightly job
+    // Bounded blocking: a wait past the timeout may be on a session nobody will release — and a
+    // backup job that hangs on it is how a nightly job
     // stops being nightly. `skipped` carries the reason rather than looking like nothing
     // needed doing.
     const held = runBackup(
@@ -293,7 +293,7 @@ describe('the window a backup takes', () => {
 
     assert.equal(gaveUp.status, 'skipped');
     assert.equal(gaveUp.id, undefined, 'nothing ran, so there is no run to point at');
-    assert.match(gaveUp.error!, /still held/);
+    assert.match(gaveUp.error!, /^another backup was being taken/);
     assert.equal((await held).status, 'ok');
   });
 });

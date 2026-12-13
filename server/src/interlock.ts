@@ -20,12 +20,13 @@
  *   the moment the lock is granted rather than from the moment it was asked for. `pg_try_advisory_lock`
  *   stood there once and turned a mid-flight collector into a backup that silently did not happen —
  *   and a copy nobody took is worse than one that waited a few seconds. Bounded, because "blocking" and
- *   "for ever" are different promises: past the timeout it is another backup or a session nobody will
- *   release, and waiting on either turns a backup into a hung process;
+ *   "for ever" are different promises: a session nobody will release turns an unbounded wait into a hung
+ *   process. A scheduled backup waits longer, with `passOver`, before it claims its moment;
  * - a **collector tries** and gives up. It runs hourly and the next pass is an hour away, so skipping
  *   one costs nothing; waiting would hold a session open behind a backup for no reason.
  */
 import type { PoolClient } from 'pg';
+import type { Queryable } from './db.js';
 
 /**
  * `SYNC` as four ASCII bytes. A session-scoped advisory lock under this key means "a pass or a backup
@@ -105,6 +106,31 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<B
     await lock.query('SET lock_timeout = DEFAULT');
   }
   return holdWithWindowOpen(lock);
+};
+
+/**
+ * Wait up to `waitMs` for whoever holds the lock to let go of it, without taking it.
+ *
+ * Looking every second rather than queueing for the lock, so that a backup which begins meanwhile is
+ * noticed: a queue would sit that backup out and then take the same copy again.
+ *
+ * @returns whether the lock is free. `false` at once when a backup is being taken.
+ */
+export const passOver = async (db: Queryable, waitMs: number): Promise<boolean> => {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    if (backupUnderway()) return false;
+    const held = await db.one(
+      `SELECT 1 AS x FROM pg_locks
+        WHERE locktype = 'advisory' AND classid = 0 AND objid = $1 AND granted
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+      [INTERLOCK_ID],
+    );
+    if (!held) return true;
+    const left = deadline - Date.now();
+    if (left <= 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, left)));
+  }
 };
 
 /** Take the lock for a collector pass, or don't. No window: a sweep refuses nobody. */

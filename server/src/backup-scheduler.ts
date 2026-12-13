@@ -15,9 +15,18 @@ import { runBackup, type CopyReader, type Legs } from './backup.js';
 import { backupRunDir, runDirOf } from './backup-legs.js';
 import { removeBackupCopy } from './backup-remove.js';
 import type { BackupScheduleView } from '@syncserver/shared';
-import { CATCH_UP_MS, claimDue, KEEP_MAX, lastDue, nextRun, readSchedule, type StoredSchedule } from './backup-schedule.js';
+import {
+  CATCH_UP_MS,
+  claimDue,
+  KEEP_MAX,
+  lastDue,
+  nextRun,
+  owedMoment,
+  readSchedule,
+  type StoredSchedule,
+} from './backup-schedule.js';
 import type { Db } from './db.js';
-import { backupUnderway } from './interlock.js';
+import { passOver } from './interlock.js';
 import { restoreHalted } from './restore.js';
 
 export interface ScheduleDeps {
@@ -111,6 +120,18 @@ export const takeScheduledBackup = async (
   // as it is, and its sweep would hold the copies on disk to a number somebody may have raised since.
   if (restoreHalted()) return 'none';
 
+  const owed = await owedMoment(db, now);
+  if (!owed) return 'none';
+
+  // **Waits for a pass, not for a backup.** A pass and this tick run off timers started together, so
+  // they meet by arithmetic rather than by accident, and giving up there loses the night's copy to a
+  // sweep that ends by itself. Another backup is a copy already being taken: waiting it out would
+  // refuse writes a second time to take the same one again.
+  //
+  // Before the claim, because a claimed moment is never tried again: a server stopped while it waits
+  // still owes this one, and catches it up when it starts.
+  const free = owed.late || (await passOver(db, deps.passWaitMs ?? PASS_WAIT_MS));
+
   const claim = await claimDue(db, now);
   if (!claim) return 'none';
 
@@ -127,11 +148,9 @@ export const takeScheduledBackup = async (
   const runDestination = runDirOf(deps.destination, runDir);
   const out = await runBackup(db, deps.makeLegs(runDir), runDestination, {
     source: 'schedule',
-    // **Waits for a pass, not for a backup.** A pass and this tick run off timers started together,
-    // so they meet by arithmetic rather than by accident, and giving up there loses the night's copy
-    // to a sweep that ends by itself. Another backup is a copy already being taken: waiting it out
-    // would refuse writes a second time to take the same one again.
-    lockWaitMs: backupUnderway() ? 0 : (deps.passWaitMs ?? PASS_WAIT_MS),
+    // The waiting is done. What is left is a pass that began since the look above, which the
+    // ordinary wait covers.
+    ...(free ? {} : { lockWaitMs: 0 }),
     log,
     ...(deps.openCopy ? { openCopy: deps.openCopy } : {}),
   });
