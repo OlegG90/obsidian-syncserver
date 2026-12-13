@@ -859,7 +859,8 @@ frontmatter back and forth, for instance. Without it the user collects conflict 
 > prevent. So the client fetches the server's version and hashes what it decrypts. That costs a round
 > trip, on the rare path where a write was refused, and it is the only honest way to ask the question.
 
-Conflict files are never removed automatically and synchronise as ordinary notes. The conflict panel in
+A second conflict copy of one note in a day, from one device, is numbered after the device name: the first
+is never written over. Conflict files are never removed automatically and synchronise as ordinary notes. The conflict panel in
 the plugin is simply a list of them with a diff.
 
 ## Rename detection
@@ -892,9 +893,10 @@ next pass, and the base of that write is still the version it was made from.
 file is settled first. A note that was itself renamed goes to its own new name, edits included, so a chain
 of renames is followed from its far end; names exchanged in a circle are freed by dropping one copy the
 server also has, which then comes down under its new name. Anything the server does not have — a file it has
-never seen, an unsent edit, under a restore any copy at all — is kept as a conflict copy. A note whose old
+never seen, an unsent edit, and under a restore a copy nobody edited too — is kept as a conflict copy. A note whose old
 path another note has taken is still a renamed note, not two versions of one; and one deleted there and
-untouched here gives way to it without a copy.
+untouched here gives way to it without a copy. A file that already holds what the server has at its path
+is simply that note: a pass killed half-way through leaves such files, and they are nobody's edit.
 
 **A folder** is recognised as a whole, not file by file: the shallowest folder whose vanished files all
 reappear under one new folder, at the same relative paths, with nothing left behind in it, the new folder

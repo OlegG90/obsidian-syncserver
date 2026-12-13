@@ -10,116 +10,18 @@
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Change, Delta } from '@syncserver/shared';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 import { vaultKey } from '../src/crypto/account.js';
-import { openBlob, sealBlob } from '../src/crypto/blob.js';
-import { fromUtf8, randomBytes, toHex, utf8 } from '../src/crypto/bytes.js';
-import { decryptName, unwrapContentKey } from '../src/crypto/scope.js';
+import { randomBytes, toHex, utf8 } from '../src/crypto/bytes.js';
 import { SyncEngine } from '../src/engine/engine.js';
-import type { VaultWire } from '../src/engine/wire.js';
 import { FakeVault } from './fake-vault.js';
+import { NotesServer } from './notes-server.js';
 import { openedWith, Store, type VaultConstants } from './one-file-wire.js';
 import { scopesOf } from './vault-scopes.js';
-import { envelopesFor, rootRow, row } from './wire-shapes.js';
 
 const vaultId = '11111111-1111-4111-8111-111111111111';
 const V: VaultConstants = { vaultId, rootNodeId: 'root', scopeId: 'scope-vault', kv: vaultKey(randomBytes(32), vaultId) };
-
-interface Node {
-  path: string;
-  address: string;
-  rev: number;
-}
-
-/** Notes at the root of a vault, kept as a server keeps them: one name each, writes against a base. */
-class NotesServer implements VaultWire {
-  readonly nodes = new Map<string, Node>();
-  private readonly blobs = new Map<string, { bytes: Uint8Array; contentKey?: Uint8Array }>();
-  /** Nodes whose next write is refused once. */
-  readonly refuseOnce = new Set<string>();
-  private rev = 1;
-
-  put(id: string, path: string, text: string): void {
-    const s = sealBlob(utf8(text));
-    this.blobs.set(s.sha256, { bytes: s.bytes, contentKey: s.contentKey });
-    this.nodes.set(id, { path, address: s.sha256, rev: ++this.rev });
-  }
-
-  /** Every note by its name, as another device would read them. */
-  notes(): Record<string, string> {
-    const read = (n: Node): string => {
-      const b = this.blobs.get(n.address)!;
-      return fromUtf8(openBlob(b.contentKey!, b.bytes));
-    };
-    return Object.fromEntries([...this.nodes.values()].map((n) => [n.path, read(n)]).sort());
-  }
-
-  async listNodes(): Promise<{ nodes: Change[]; snapshot: string }> {
-    const rows = [...this.nodes].map(([nodeId, n]) =>
-      row({
-        nodeId, parentId: V.rootNodeId, name: n.path, key: V.kv, scopeId: V.scopeId, rev: n.rev,
-        content: { sha256: n.address, size: this.blobs.get(n.address)!.bytes.length },
-      }));
-    return { nodes: [rootRow(V.rootNodeId), ...rows], snapshot: 'cursor' };
-  }
-
-  /** `has_more`, so the probe is never quiet and every pass walks the tree as it is by then. */
-  async delta(): Promise<Delta> {
-    return { changes: [], events: [], next_cursor: 'cursor', has_more: true };
-  }
-
-  async dedupLookup(): Promise<Map<string, string>> {
-    return new Map();
-  }
-
-  async putBlob(sealed: { sha256: string; bytes: Uint8Array }): Promise<{ sha256: string; size: number }> {
-    this.blobs.set(sealed.sha256, { bytes: sealed.bytes });
-    return { sha256: sealed.sha256, size: sealed.bytes.length };
-  }
-
-  async getBlob(address: string): Promise<Uint8Array | undefined> {
-    return this.blobs.get(address)?.bytes;
-  }
-
-  async blobKeys(_v: string, addresses: string[]) {
-    const offers = [...this.blobs].flatMap(([address, b]) =>
-      b.contentKey ? [{ sha256: address, contentKey: b.contentKey, scopeId: V.scopeId, key: V.kv }] : []);
-    return envelopesFor(offers, addresses);
-  }
-
-  private keep(envelopes: readonly { sha256: string; wrapped_key: string }[] = []): void {
-    for (const e of envelopes) this.blobs.get(e.sha256)!.contentKey = unwrapContentKey(V.kv, e.wrapped_key);
-  }
-
-  putContent: VaultWire['putContent'] = async (_v, nodeId, body) => {
-    if (this.refuseOnce.delete(nodeId)) throw new Error('503 backup_in_progress');
-    const n = this.nodes.get(nodeId)!;
-    if (body.base_sha256 !== n.address) return { conflict: 'base_mismatch', sha256: n.address, rev: n.rev };
-    this.keep(body.blob_envelopes);
-    n.address = body.sha256;
-    n.rev = ++this.rev;
-    return { rev: n.rev };
-  };
-
-  createNode: VaultWire['createNode'] = async (_v, body) => {
-    const path = decryptName(V.kv, body.name_enc);
-    if ([...this.nodes.values()].some((n) => n.path === path)) throw new Error(`409 name_taken: ${path}`);
-    this.keep(body.blob_envelopes);
-    const id = `new-${++this.rev}`;
-    this.nodes.set(id, { path, address: body.sha256!, rev: this.rev });
-    return { node_id: id, rev: this.rev };
-  };
-
-  async moveNode(): Promise<never> {
-    throw new Error('nothing here moves a node from this device');
-  }
-
-  async deleteNode(): Promise<never> {
-    throw new Error('nothing here deletes a node from this device');
-  }
-}
 
 interface Note {
   /** What this device last synchronised; absent for a file the server has never seen. */
@@ -130,9 +32,8 @@ interface Note {
   movedTo?: string;
 }
 
-const world = (notes: Record<string, Note>, reversed: boolean, options: { foldCase?: boolean } = {}) => {
-  const server = new NotesServer();
-  const vault = new FakeVault(options);
+const world = (notes: Record<string, Note>, reversed: boolean, options: { foldCase?: boolean } = {}, vault: FakeVault = new FakeVault(options)) => {
+  const server = new NotesServer(V);
   const store = new Store({ cursor: 'cursor', nodes: {} });
   const entries = Object.entries(notes);
   for (const [path, n] of reversed ? entries.reverse() : entries) {
@@ -147,7 +48,7 @@ const world = (notes: Record<string, Note>, reversed: boolean, options: { foldCa
   }
   const engine = new SyncEngine(server, vaultId, scopesOf(openedWith(V), V.kv), vault, store);
   const here = (): Record<string, string> => Object.fromEntries(vault.paths().map((p) => [p, vault.contents(p)!]));
-  return { server, vault, engine, here };
+  return { server, vault, store, engine, here };
 };
 
 for (const reversed of [false, true]) {
@@ -274,19 +175,99 @@ for (const reversed of [false, true]) {
       assert.equal(report.conflicts.length, 1);
       assert.deepEqual(here(), { 'A.md': 'A', [report.conflicts[0]!.conflictPath]: 'mine' });
     });
+
+    it('by the same name in other letter case, where that is one name: that file is kept too', async () => {
+      const { server, engine, here } = world({ 'a.md': { synced: 'A', movedTo: 'B.md' }, 'b.md': { local: 'mine' } }, reversed, { foldCase: true });
+
+      const report = await engine.sync();
+
+      assert.equal(report.conflicts.length, 1);
+      assert.deepEqual(here(), { 'B.md': 'A', [report.conflicts[0]!.conflictPath]: 'mine' });
+      assert.deepEqual(server.notes(), here());
+    });
+
+    it('by a file the server has never seen, while the note itself is in conflict: three texts, three files', async () => {
+      const { server, engine, here } = world({ 'a.md': { synced: 'A', local: 'A edited', movedTo: 'b.md' }, 'b.md': { local: 'mine' } }, reversed);
+      server.put('node-a.md', 'b.md', 'A edited there');
+
+      const report = await engine.sync();
+
+      assert.deepEqual(report.errors, []);
+      assert.deepEqual(Object.values(here()).sort(), ['A edited', 'A edited there', 'mine']);
+      assert.equal(here()['b.md'], 'A edited there');
+      assert.deepEqual(server.notes(), here());
+    });
   });
 }
 
-// One order only. Met first, that file goes up as a note of its own, and then the server holds two names
-// this vault cannot hold at once — which no rename brought about and none of this can settle.
-describe('a name that is taken where letter case does not count', () => {
-  it('is the same name spelled in other case: that file is kept too', async () => {
-    const { engine, here } = world({ 'a.md': { synced: 'A', movedTo: 'B.md' }, 'b.md': { local: 'mine' } }, false, { foldCase: true });
+describe('an old name left behind by a pass that could not remove it', () => {
+  it('does not take back what has been typed under the new one', async () => {
+    const { server, vault, store, engine, here } = world({ 'a.md': { synced: 'A', movedTo: 'b.md' } }, false);
+    const known = store.state.nodes['a.md']!;
+    store.state.nodes['b.md'] = { ...known };
+    vault.seed('b.md', 'typed since');
 
     const report = await engine.sync();
 
-    assert.deepEqual(report.errors, []);
-    assert.equal(report.conflicts.length, 1);
-    assert.deepEqual(here(), { 'B.md': 'A', [report.conflicts[0]!.conflictPath]: 'mine' });
+    assert.deepEqual([report.errors, report.conflicts], [[], []]);
+    assert.deepEqual(here(), { 'b.md': 'typed since' });
+    assert.deepEqual(server.notes(), here());
   });
+});
+
+/**
+ * The app is killed half-way, after any one step on disk: the vault is as that step left it, and the state
+ * and the server are as they were before the pass, since it saves at its end and these send nothing.
+ *
+ * What may not happen is one note's text being taken for an edit of another — which would reach every
+ * device, and which only a pass that starts in the middle can do.
+ */
+describe('following renames, killed after any step', () => {
+  class SteppedVault extends FakeVault {
+    readonly steps: Record<string, string>[] = [];
+    private snap(): void {
+      this.steps.push(Object.fromEntries(this.paths().map((p) => [p, this.contents(p)!])));
+    }
+    override async write(path: string, bytes: Uint8Array): Promise<void> {
+      await super.write(path, bytes);
+      this.snap();
+    }
+    override async delete(path: string): Promise<void> {
+      await super.delete(path);
+      this.snap();
+    }
+  }
+
+  const scenarios: Record<string, Record<string, Note>> = {
+    'a chain': { 'a.md': { synced: 'A', movedTo: 'b.md' }, 'b.md': { synced: 'B', movedTo: 'c.md' } },
+    'a swap': { 'a.md': { synced: 'A', movedTo: 'b.md' }, 'b.md': { synced: 'B', movedTo: 'a.md' } },
+    'a circle': {
+      'a.md': { synced: 'A', movedTo: 'b.md' }, 'b.md': { synced: 'B', movedTo: 'c.md' }, 'c.md': { synced: 'C', movedTo: 'a.md' },
+    },
+  };
+
+  for (const [name, notes] of Object.entries(scenarios)) {
+    for (const reversed of [false, true]) {
+      it(`${name}${reversed ? ', walked from the last' : ''}`, async () => {
+        const whole = world(notes, reversed, {}, new SteppedVault());
+        await whole.engine.sync();
+        const { steps } = whole.vault as SteppedVault;
+        assert.ok(steps.length > 1);
+
+        for (const [i, left] of steps.entries()) {
+          const { server, vault, engine, here } = world(notes, reversed);
+          const names = server.notes();
+          for (const p of vault.paths()) await vault.delete(p);
+          for (const [p, text] of Object.entries(left)) vault.seed(p, text);
+
+          await engine.sync();
+          await engine.sync();
+
+          const at = `after step ${i + 1}: ${JSON.stringify(left)}`;
+          for (const [p, text] of Object.entries(names)) assert.equal(server.notes()[p], text, `${p} on the server, ${at}`);
+          assert.deepEqual(here(), server.notes(), at);
+        }
+      });
+    }
+  }
 });

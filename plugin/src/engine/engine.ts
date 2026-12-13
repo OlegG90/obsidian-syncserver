@@ -32,7 +32,8 @@
  * or interrupted second step leaves the content nowhere: the vault has lost it, and for a rename the
  * NEXT pass reads the vanished path as a deletion and pushes it, taking the file off every other device
  * too. Write the destination first, delete the source after. It is the same rule each time and it is
- * stated here rather than three times, because three copies of a reason drift.
+ * stated here rather than three times, because three copies of a reason drift. The one file deleted with
+ * nothing written for it is one the server has too, in the way of a note renamed elsewhere (`leave`).
  *
  * One pass's mutable state is a single `PassContext` built in `sync()` and handed to every
  * helper, so a reused instance starts a fresh pass instead of carrying the last one's
@@ -53,7 +54,7 @@ import { openBlob, sealBlob } from '../crypto/blob.js';
 import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { StateStore, VaultState } from './state.js';
+import type { KnownNode, StateStore, VaultState } from './state.js';
 import { contentStep, decide, type LocalMeta, type SyncPolicy } from './reconcile.js';
 import { isSyncable, type VaultAdapter, type VaultFile } from './vault.js';
 import { foldersToAsk, isShareRoot, planFolders, removeVanished, type FolderPlanInput } from './folder-plan.js';
@@ -541,7 +542,8 @@ export class SyncEngine {
         // with it. It comes down under the name it has now.
         const movedThere = ctx.byNodeId.get(v.nodeId);
         if (movedThere && movedThere.path !== v.path) {
-          delete ctx.state.nodes[v.path];
+          // Its own entry only: a note renamed elsewhere may have been followed to this path since.
+          if (ctx.state.nodes[v.path]?.nodeId === v.nodeId) delete ctx.state.nodes[v.path];
           continue;
         }
         if (!ctx.policy.pushDeletes) {
@@ -1210,12 +1212,10 @@ export class SyncEngine {
       return;
     }
 
-    const conflictPath = conflictCopyName(file.path, this.deviceLabel);
-
     // The same ordering rule (#242), and it reads inverted here because the *destination* is the
     // conflict copy: `localPlain` exists nowhere but memory, so overwriting the path first and failing
     // second would lose this device's edits while the report below still claimed a copy had been made.
-    await this.vault.write(conflictPath, localPlain);
+    const conflictPath = await this.writeCopy(file.path, localPlain);
     await this.vault.write(file.path, serverPlain);
 
     ctx.state.nodes[file.path] = {
@@ -1225,11 +1225,30 @@ export class SyncEngine {
       address: onServer.address!,
       ...(await this.hintFor(file.path)),
     };
-    await this.copyKept(file.path, conflictPath, localPlain.length, ctx);
+    await this.sendCopy(file.path, conflictPath, localPlain.length, ctx);
   }
 
-  /** A conflict copy is on disk: say so, and send it. */
-  private async copyKept(path: string, conflictPath: string, size: number, ctx: PassContext): Promise<void> {
+  /**
+   * Put a conflict copy of `note` on disk, under a name nothing else has.
+   *
+   * The name carries the date and the device, so a second conflict in a day lands on the first one's copy —
+   * which is ordinary content by then, and in one pass may not have been sent yet. The second is numbered,
+   * unless it is the same text.
+   */
+  private async writeCopy(note: string, bytes: Uint8Array): Promise<string> {
+    const plainHash = toHex(sha256(bytes));
+    for (let n = 1; ; n++) {
+      const path = conflictCopyName(note, n === 1 ? this.deviceLabel : `${this.deviceLabel} ${n}`);
+      if (!(await this.vault.stat(path))) {
+        await this.vault.write(path, bytes);
+        return path;
+      }
+      if (toHex(sha256(await this.vault.read(path))) === plainHash) return path;
+    }
+  }
+
+  /** A conflict copy is on disk: say so, and upload it. */
+  private async sendCopy(path: string, conflictPath: string, size: number, ctx: PassContext): Promise<void> {
     ctx.report.conflicts.push({ path, conflictPath });
     // The conflict copy is uploaded later in this same pass, and it is a file the vault now holds — so
     // it joins the queue described the way `list()` would have described it, not the way this device
@@ -1297,7 +1316,7 @@ export class SyncEngine {
   private async applyRemoteRename(
     file: VaultFile,
     m: LocalMeta,
-    known: { nodeId: string; plainHash: string; address: string },
+    known: KnownNode,
     movedTo: ServerNode,
     ctx: PassContext,
     /** The renames being followed right now, when this one is being followed to free a name for another. */
@@ -1305,13 +1324,8 @@ export class SyncEngine {
   ): Promise<void> {
     // Where case does not count, a change of it lands on the file itself and there is nothing in the way;
     // a vault that lists both names says it does.
-    const inPlace = file.path.toLowerCase() === movedTo.path.toLowerCase();
-    if (!inPlace || ctx.meta.has(movedTo.path)) {
-      await this.freeName(movedTo, known.nodeId, m, new Set([...following, file.path]), ctx);
-      // The names went round in a circle, and the last of them has taken this file's place: what was here
-      // is on the server, and comes down under its new name with everything else this device lacks.
-      if (ctx.state.nodes[file.path]?.nodeId !== known.nodeId) return;
-    }
+    const inPlace = file.path.toLowerCase() === movedTo.path.toLowerCase() && !ctx.meta.has(movedTo.path);
+    if (!inPlace && !(await this.freeName(file, known, movedTo, m, new Set([...following, file.path]), ctx))) return;
 
     // Measured again, because `m` is from before the walk: an edit saved since then is in the bytes about
     // to move, and neither the hint nor the pull below may take it for text already synchronised.
@@ -1358,54 +1372,82 @@ export class SyncEngine {
   }
 
   /**
-   * Empty the name a renamed note is about to take (#539).
+   * Empty the name a renamed note is about to take (#539), and say whether the note still has to go there.
    *
    * Whatever is there is settled first, because the write that follows replaces it. A note that was itself
    * renamed goes on to its own new name, with any edit it carries. Anything else leaves, and is kept as a
    * conflict copy unless the server has those very bytes.
    */
-  private async freeName(target: ServerNode, nodeId: string, incoming: LocalMeta, following: ReadonlySet<string>, ctx: PassContext): Promise<void> {
+  private async freeName(
+    file: VaultFile,
+    coming: KnownNode,
+    target: ServerNode,
+    m: LocalMeta,
+    following: ReadonlySet<string>,
+    ctx: PassContext,
+  ): Promise<boolean> {
     const there = await this.vault.stat(target.path);
-    if (!there) return;
+    if (!there) return true;
     // The vault may answer for a name spelled in other case, and what is recorded is under its own.
     const lower = target.path.toLowerCase();
     const path = ctx.meta.has(target.path) ? target.path : ([...ctx.meta.keys()].find((p) => p.toLowerCase() === lower) ?? target.path);
     const known = ctx.state.nodes[path];
-    // The very note that is coming: this pass met its new name first, and settled it there.
-    if (known?.nodeId === nodeId) return;
+    const plainHash = toHex(sha256(await this.vault.read(path)));
+
+    if (known?.nodeId === coming.nodeId) {
+      // The very note that is coming: settled there already, earlier in this pass or in one that did not
+      // get to remove the old name. Written over only if nothing has been typed into it since; otherwise
+      // that is the note, and the file under the old name is what has to leave.
+      if (known.plainHash === plainHash) return true;
+      await this.leave(file.path, target.path, coming, undefined, ctx);
+      return false;
+    }
 
     // Out of the walk: its turn is now, and what the walk would find here later is another note.
     ctx.queue = ctx.queue.filter((f) => f.path !== path);
     ctx.handled.add(path);
 
-    const file: VaultFile = { path, ...there };
+    // The incoming note's own text, or what the server has under this name: no copy is needed of it, and it
+    // is not an edit of whatever note is recorded here — `decide` says how that comes about.
+    const tag = this.tagFor(this.contentScopeId(ctx, target.path), plainHash);
+    const itsText = plainHash === m.plainHash || ctx.dedup.get(tag) === target.address;
+
     const onServer = known && ctx.byNodeId.get(known.nodeId);
-    if (onServer && onServer.path !== path && !following.has(path)) {
+    if (!itsText && onServer && onServer.path !== path && !following.has(path)) {
+      const occupant: VaultFile = { path, ...there };
       try {
-        await this.applyRemoteRename(file, ctx.meta.get(path) ?? (await this.hashAndTag(file, this.contentScopeId(ctx, path))), known, onServer, ctx, following);
+        const meta = ctx.meta.get(path) ?? (await this.hashAndTag(occupant, this.contentScopeId(ctx, path)));
+        await this.applyRemoteRename(occupant, meta, known, onServer, ctx, following);
       } catch (e) {
         // An upload refused after the file had moved is that note's news, and the name is free.
         if (await this.vault.stat(path)) throw e;
         ctx.report.errors.push({ path, message: errorText(e) });
       }
-      return;
+      // The names may have gone round in a circle, and the last of them taken this file's place: what was
+      // here is on the server or in a copy, and the note comes down under its new name with everything
+      // else this device lacks.
+      return ctx.state.nodes[file.path]?.nodeId === coming.nodeId;
     }
 
+    // Named for the note it is a version of, which may be under another name by now.
+    const kept = await this.leave(path, onServer?.path ?? target.path, known, itsText ? plainHash : undefined, ctx);
+    if (known && !onServer && !kept) ctx.report.removed.push({ path });
+    return true;
+  }
+
+  /**
+   * Take a file off its path, keeping a conflict copy of `note` unless its text is safe without one: it is
+   * what this device last synchronised — which says nothing of a server that went back — or it is `safe`.
+   */
+  private async leave(path: string, note: string, known: KnownNode | undefined, safe: string | undefined, ctx: PassContext): Promise<boolean> {
     const bytes = await this.vault.read(path);
     const plainHash = toHex(sha256(bytes));
-    const onServerAlready =
-      // Nothing typed here since it was synchronised — which says nothing about a server that went back.
-      (known?.plainHash === plainHash && !ctx.policy.preferLocal) ||
-      plainHash === incoming.plainHash ||
-      ctx.dedup.get(this.tagFor(this.contentScopeId(ctx, target.path), plainHash)) === target.address;
-    // Named for the note it is a version of, which may be under another name by now.
-    const note = onServer?.path ?? target.path;
-    const conflictPath = conflictCopyName(note, this.deviceLabel);
-    if (!onServerAlready) await this.vault.write(conflictPath, bytes);
+    const keep = plainHash !== safe && (ctx.policy.preferLocal || known?.plainHash !== plainHash);
+    const copy = keep ? await this.writeCopy(note, bytes) : undefined;
     await this.vault.delete(path);
     delete ctx.state.nodes[path];
-    if (!onServerAlready) await this.copyKept(note, conflictPath, bytes.length, ctx);
-    if (known && !onServer && onServerAlready) ctx.report.removed.push({ path });
+    if (copy) await this.sendCopy(note, copy, bytes.length, ctx);
+    return keep;
   }
 
   // ---- resync after a reset ---------------------------------------------------------

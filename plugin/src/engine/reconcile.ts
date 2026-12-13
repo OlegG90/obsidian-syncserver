@@ -143,16 +143,20 @@ export const decide = (s: Situation): Decision => {
     return step === 'pull' ? { kind: 'pull', node: onServer } : { kind: 'push-edit', known, onServer };
   }
 
-  // **The node this device knows moved, whatever has its old path now** (#539). Asked before the path is:
-  // two notes renamed in a chain leave the second one's path to the first, and reading that as two
-  // versions of one note made a conflict copy of a file nobody had touched.
+  // **Content, not history, decides first** (docs/07, #296): what the server has at this path is what is
+  // on disk, whichever node this device remembers here. That includes a pass killed half-way through
+  // following renames (#539), which left another note's text under a name still recorded as this one's —
+  // read as an edit, it would be carried to the old note and replace its text everywhere.
+  if (onServer && s.dedup.get(meta.tag) === onServer.address) return { kind: 'adopt', onServer };
+
+  // **The node this device knows moved, whatever has its old path now** (#539). Two notes renamed in a
+  // chain leave the second one's path to the first, and reading that as two versions of one note made a
+  // conflict copy of a file nobody had touched.
   const movedTo = known && s.byNodeId.get(known.nodeId);
   if (movedTo) return { kind: 'remote-rename', known, movedTo };
 
-  // A node at this path, but not the one this device knows — deleted and recreated, or a fresh
-  // adoption. **Content, not history, decides what happens next** (docs/07, #296).
+  // A node at this path, but not the one this device knows — deleted and recreated, or a fresh adoption.
   if (onServer) {
-    if (s.dedup.get(meta.tag) === onServer.address) return { kind: 'adopt', onServer };
     // Ours was deleted there and nothing was typed here, so there is no second version to keep.
     if (known && policy.applyRemoteDeletes && known.plainHash === meta.plainHash) return { kind: 'pull', node: onServer };
     return { kind: 'conflict', onServer };
