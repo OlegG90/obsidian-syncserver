@@ -38,6 +38,12 @@ export const INTERLOCK_ID = 0x53_59_4e_43;
 /** Next to it, so the two can never be the same number by accident (`schema.ts`). */
 export const SCHEMA_LOCK_ID = INTERLOCK_ID + 1;
 
+/**
+ * The rows of `pg_locks` that are the advisory lock whose key is `$1`. A key that fits in four bytes
+ * reads back as `objid`, with `classid = 0`: found by taking the lock and looking.
+ */
+export const IS_LOCK_1 = `locktype = 'advisory' AND classid = 0 AND objid = $1`;
+
 /** Let go of the lock, and of the window if this hold opened one. */
 export type Release = () => Promise<void>;
 
@@ -111,8 +117,8 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<B
 /**
  * Wait up to `waitMs` for whoever holds the lock to let go of it, without taking it.
  *
- * Looking every second rather than queueing for the lock, so that a backup which begins meanwhile is
- * noticed: a queue would sit that backup out and then take the same copy again.
+ * Looking every second rather than queueing for the lock, because a queue cannot notice a backup that
+ * begins meanwhile.
  *
  * @returns whether the lock is free. `false` at once when a backup is being taken.
  */
@@ -120,13 +126,13 @@ export const passOver = async (db: Queryable, waitMs: number): Promise<boolean> 
   const deadline = Date.now() + waitMs;
   for (;;) {
     if (backupUnderway()) return false;
-    const held = await db.one(
+    const holder = await db.one(
       `SELECT 1 AS x FROM pg_locks
-        WHERE locktype = 'advisory' AND classid = 0 AND objid = $1 AND granted
+        WHERE ${IS_LOCK_1} AND granted
           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
       [INTERLOCK_ID],
     );
-    if (!held) return true;
+    if (!holder) return true;
     const left = deadline - Date.now();
     if (left <= 0) return false;
     await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, left)));

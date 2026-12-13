@@ -130,7 +130,7 @@ export const takeScheduledBackup = async (
   //
   // Before the claim, because a claimed moment is never tried again: a server stopped while it waits
   // still owes this one, and catches it up when it starts.
-  const free = owed.late || (await passOver(db, deps.passWaitMs ?? PASS_WAIT_MS));
+  const giveUp = !owed.late && !(await passOver(db, deps.passWaitMs ?? PASS_WAIT_MS));
 
   const claim = await claimDue(db, now);
   if (!claim) return 'none';
@@ -150,7 +150,7 @@ export const takeScheduledBackup = async (
     source: 'schedule',
     // The waiting is done. What is left is a pass that began since the look above, which the
     // ordinary wait covers.
-    ...(free ? {} : { lockWaitMs: 0 }),
+    ...(giveUp ? { lockWaitMs: 0 } : {}),
     log,
     ...(deps.openCopy ? { openCopy: deps.openCopy } : {}),
   });

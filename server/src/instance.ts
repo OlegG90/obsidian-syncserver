@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import type { PoolClient } from 'pg';
-import { INTERLOCK_ID } from './interlock.js';
+import { INTERLOCK_ID, IS_LOCK_1 } from './interlock.js';
 
 /**
  * One server per database (docs/02, D-144).
@@ -29,14 +29,12 @@ export const INSTANCE_LOCK_ID = INTERLOCK_ID + 2;
 
 /** Who holds the claim, in words an operator can match to a log line or a `docker ps`. */
 const describeHolder = async (client: PoolClient): Promise<string | undefined> => {
-  // `classid` and `objid` are how a four-byte key reads back: the experiment that fixed this
-  // shape took the lock and read `pg_locks`, and the key came back as `objid` with
-  // `classid = 0`. Anything coarser — any advisory lock held by any other backend — would
-  // blame a backup's interlock for a second server.
+  // This key and no other: any advisory lock held by any other backend would blame a backup's
+  // interlock for a second server.
   const row = await client.query<{ app: string | null; addr: string | null; since: Date }>(
     `SELECT a.application_name AS app, a.client_addr::text AS addr, a.backend_start AS since
        FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-      WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = $1
+      WHERE ${IS_LOCK_1}
         AND l.pid <> pg_backend_pid()`,
     [INSTANCE_LOCK_ID],
   );
