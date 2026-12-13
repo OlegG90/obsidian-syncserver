@@ -17,7 +17,7 @@ import { sealBlob } from '../src/crypto/blob.js';
 import { SyncEngine } from '../src/engine/engine.js';
 import { scopesOf } from './vault-scopes.js';
 import { openTreeCache } from '../src/engine/tree-cache.js';
-import { FakeVault } from './fake-vault.js';
+import { CountingVault, FakeVault } from './fake-vault.js';
 import { rootRow, row } from './wire-shapes.js';
 
 const vaultId = '11111111-1111-4111-8111-111111111111';
@@ -28,14 +28,6 @@ const opened: OpenedVault = {
   head_rev: 1,
   scopes: [{ scope: 'vault', key_id: scopeId }],
 };
-
-class CountingVault extends FakeVault {
-  reads = 0;
-  override async read(path: string): Promise<Uint8Array> {
-    this.reads++;
-    return super.read(path);
-  }
-}
 
 class TrackingWire implements VaultWire {
   dedupTags: string[][] = [];

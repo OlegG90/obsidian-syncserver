@@ -682,7 +682,9 @@ decide what a written file's timestamp is — the editor stamps it — so after 
 conflict copy or a renamed file it *asks* (`stat`) rather than recording what it intended. A value the
 client invented would be one the vault never reports back, and the file would be re-read on every pass
 while the state claimed it had been checked. A `stat` that answers nothing leaves the entry with no
-hint, which is the same, safe state as an entry written before hints existed: read once, then hinted.
+hint, which is the same, safe state as an entry written before hints existed: read once, then hinted. So
+does a renamed file holding an edit that has not been sent: its timestamp would vouch for content the
+server does not have.
 
 A deletion is pushed like any other local change — `DELETE /nodes/{node_id}` with the revision the walk
 saw — and a node missing from the walked tree under a continuous epoch deletes the local copy. Under a
@@ -890,6 +892,12 @@ push that deletion to every device.
 before this device heard, a local rename of it moves that node — its current revision, this device's
 name — and a local delete of its old path deletes nothing: the file comes down under the name it has
 now. A node the server shows somewhere else is never deleted by id for having vanished from here.
+
+**Following a rename made elsewhere says nothing about the content** (#537). The file takes its new name
+here, and the client goes on recording the content it last synchronised — its hash and its address — until
+an edit made here has been accepted or one made there has come down. The content is then settled in the
+same pass, as for a file that kept its name. A refused upload is therefore still an unsent edit at the
+next pass, and the base of that write is still the version it was made from.
 
 **A folder** is recognised as a whole, not file by file: the shallowest folder whose vanished files all
 reappear under one new folder, at the same relative paths, with nothing left behind in it, the new folder

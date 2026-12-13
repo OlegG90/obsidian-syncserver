@@ -127,3 +127,12 @@ export class FakeVault implements VaultAdapter {
     return this.emptyFolders.has(path) || [...this.files.keys()].some((p) => p.startsWith(`${path}/`));
   }
 }
+
+/** Counts reads, for tests of what a pass does NOT have to open (#237). */
+export class CountingVault extends FakeVault {
+  reads = 0;
+  override async read(path: string): Promise<Uint8Array> {
+    this.reads++;
+    return super.read(path);
+  }
+}
