@@ -3,7 +3,7 @@
  * revision, so the user does not have to press the button.
  *
  * This is a hint, not an order: what it loses is time, never data. But nothing else comes round
- * to find what it lost — there is no timer — so the channel makes up for its own silences. Every
+ * to find what it lost — no interval runs — so the channel makes up for its own silences. Every
  * connection the server accepts asks for a sync, because whatever moved while there was none was
  * announced to nobody (issue #529). That is what lets the reconnect logic stay simple.
  *

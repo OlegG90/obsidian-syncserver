@@ -76,7 +76,7 @@ machine, and this plugin's holds `connection.deviceId`, `connection.wrappedSeed`
 `state.nodes` — this device's identity and its private account of what it has synced. Another device
 receiving those is not a preference travelling; it is one device being told it is another, believing it
 has already synced files it does not have. Because the plugin reads `data.json` once at load and writes
-memory back at the end of every pass, a copy that did arrive would be overwritten inside the same pass,
+memory back during every pass and at its end, a copy that did arrive would be overwritten inside the same pass,
 leaving a recorded hash that no longer matches the file — which reads as a local edit, so two devices
 would push one node back and forth for ever (#303). `checks/check-config-scope.mjs` refuses any allow-list
 entry under `plugins/`, because "plugin settings are configuration" is the most reasonable-looking edit

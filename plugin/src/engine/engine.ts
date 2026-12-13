@@ -49,7 +49,7 @@ import type { TreeCache, WalkedTree } from './tree-cache.js';
 import { remapState, remapTree } from './remap.js';
 import type { ServerNode } from './wire.js';
 import type { VaultWire } from './wire.js';
-import type { Envelope } from '../api/client.js';
+import { isTransient, type Envelope } from '../api/client.js';
 import { openBlob, sealBlob } from '../crypto/blob.js';
 import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
@@ -119,7 +119,8 @@ export interface SyncReport {
    * deliver the key, or pair this device — and nothing more.
    */
   unreadable: UnreadableFolder[];
-  errors: { path: string; message: string }[];
+  /** `transient`: the reason ends by itself, so a later pass may not meet it (docs/04). */
+  errors: { path: string; message: string; transient?: boolean }[];
 }
 
 
@@ -238,9 +239,21 @@ interface PassContext {
   knownBefore: Set<string>;
   /** Share root → whether `knownBefore` held any of its files: asked once per share, not once per file. */
   sharesKnown: Map<string, boolean>;
+  /** `state` holds something the store does not yet — see `record`. */
+  unrecorded: boolean;
+  /** When this pass last put `state` in the store; 0 while it has not. */
+  recordedAt: number;
   state: VaultState;
   report: SyncReport;
 }
+
+/**
+ * How often a running pass may write down what it has done.
+ *
+ * Not after every file: the state is one document, megabytes of it on a large vault, and a first sync
+ * touches every file there is.
+ */
+export const RECORD_MS = 2_000;
 
 export class SyncEngine {
   constructor(
@@ -477,6 +490,7 @@ export class SyncEngine {
       state, report, rootNodeId, vaultScopeId,
       shareScopes,
       vanished: new Map(), handled: new Set(), queue: [], crossed: [], knownBefore: new Set(Object.keys(state.nodes)), sharesKnown: new Map(),
+      unrecorded: false, recordedAt: 0,
     };
 
     if (epoch === 'reset') {
@@ -486,7 +500,11 @@ export class SyncEngine {
       return ctx.report;
     }
 
+    // Ahead of the first entry this pass may record, never behind it (docs/04): an entry newer than its
+    // cursor would hide from the next pass that the server has gone back past it. Under any other policy
+    // nothing is recorded before the end, and the cursor has the same word to keep until then.
     if (ctx.policy.preferLocal) this.noteWhatWentBack(ctx);
+    else ctx.state.cursor = cursor;
 
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
     // plus a new path holding the same bytes, and the pairing has to be decided BEFORE the
@@ -515,15 +533,20 @@ export class SyncEngine {
     // whole-folder case before the per-file walk, so the children are not moved individually
     // and the empty source folder does not linger on the server.
     await this.moveRenamedFolders(local, here, ctx);
+    await this.record(ctx);
 
     while (ctx.queue.length) {
       const file = ctx.queue.shift()!;
       ctx.handled.add(file.path);
+      const known = ctx.state.nodes[file.path];
       try {
         await this.reconcileLocal(file, ctx);
       } catch (e) {
-        ctx.report.errors.push({ path: file.path, message: errorText(e) });
+        ctx.report.errors.push(failure(file.path, e));
       }
+      // Every entry is replaced whole, so a different object is a file this pass did something about.
+      if (ctx.state.nodes[file.path] !== known) ctx.unrecorded = true;
+      await this.record(ctx);
       // After the file, including after a failed one: progress is how far the walk has got, not how
       // much of it went well, and a pass that stalled its counter on the first error would look
       // wedged exactly when somebody is watching to find out whether it is.
@@ -615,6 +638,26 @@ export class SyncEngine {
     // means no node has been written, moved or removed since this cursor — so the tree cannot have
     // changed either, which is what lets the last walk be reused (issue #252, `tree-cache.ts`).
     return { epoch: 'continuous', events: res.events, quiet: res.changes.length === 0 && !res.has_more };
+  }
+
+  /**
+   * Put what the pass has done so far in the store, at most every `RECORD_MS` (docs/04, issue #533).
+   *
+   * **Not while the local copy is preferred.** There a known file that differs from the server's is
+   * pushed over it, so an entry recorded by a pass that never finished would let the next one, still
+   * under that policy, write over what another device has put there since.
+   *
+   * A failure is not the pass's: the save at its end is the one that has to succeed, and it reports.
+   */
+  private async record(ctx: PassContext): Promise<void> {
+    if (ctx.policy.preferLocal || !ctx.unrecorded || Date.now() - ctx.recordedAt < RECORD_MS) return;
+    ctx.unrecorded = false;
+    ctx.recordedAt = Date.now();
+    try {
+      await this.store.save(ctx.state);
+    } catch (e) {
+      console.error('SyncServer: could not record a pass under way', e);
+    }
   }
 
   /**
@@ -932,6 +975,7 @@ export class SyncEngine {
         });
         ctx.tree = remapTree(ctx.tree, move.from, move.to, out.rev);
         ctx.state.nodes = remapState(ctx.state.nodes, move.from, move.to);
+        ctx.unrecorded = true;
         for (const child of move.children) {
           ctx.vanished.delete(child.hash);
           ctx.handled.add(child.to);
@@ -947,7 +991,7 @@ export class SyncEngine {
         // let the next pass retry. Left to the walk, the children would fall through to a move
         // each, and whatever that refused came back from the server as a second copy (#402).
         this.holdBack(move, ctx);
-        ctx.report.errors.push({ path: move.from, message: errorText(e) });
+        ctx.report.errors.push(failure(move.from, e));
       }
     }
   }
@@ -1019,7 +1063,7 @@ export class SyncEngine {
         ctx.byNodeId.delete(folder.nodeId);
         ctx.report.deleted.push({ path });
       } catch (e) {
-        ctx.report.errors.push({ path, message: errorText(e) });
+        ctx.report.errors.push(failure(path, e));
       }
     }
   }
@@ -1037,7 +1081,7 @@ export class SyncEngine {
         ctx.tree.delete(path);
         ctx.byNodeId.delete(folder.nodeId);
       } catch (e) {
-        ctx.report.errors.push({ path, message: errorText(e) });
+        ctx.report.errors.push(failure(path, e));
       }
     }
   }
@@ -1325,7 +1369,7 @@ export class SyncEngine {
       delete ctx.state.nodes[v.path];
       ctx.report.deleted.push({ path: v.path });
     } catch (e) {
-      ctx.report.errors.push({ path: v.path, message: errorText(e) });
+      ctx.report.errors.push(failure(v.path, e));
     }
   }
 
@@ -1445,7 +1489,7 @@ export class SyncEngine {
       } catch (e) {
         // An upload refused after the file had moved is that note's news, and the name is free.
         if (await this.vault.stat(path)) throw e;
-        ctx.report.errors.push({ path, message: errorText(e) });
+        ctx.report.errors.push(failure(path, e));
       }
       // The names may have gone round in a circle, and the last of them taken this file's place: what was
       // here is on the server or in a copy, and the note comes down under its new name with everything
@@ -1507,7 +1551,7 @@ export class SyncEngine {
         // If the winning tree has its own file at this path, it now comes down.
         if (onServer && onServer.isFile) await this.pull([onServer], ctx);
       } catch (e) {
-        ctx.report.errors.push({ path: file.path, message: errorText(e) });
+        ctx.report.errors.push(failure(file.path, e));
       }
     }
 
@@ -1534,9 +1578,11 @@ export class SyncEngine {
           ...(await this.hintFor(node.path)),
         };
         ctx.report.pulled.push(this.arrival(node, ctx));
+        ctx.unrecorded = true;
       } catch (e) {
-        ctx.report.errors.push({ path: node.path, message: errorText(e) });
+        ctx.report.errors.push(failure(node.path, e));
       }
+      await this.record(ctx);
     }
   }
 
@@ -1599,6 +1645,13 @@ export class SyncEngine {
 }
 
 const depth = (path: string): number => path.split('/').length;
+
+/** A caught failure as the report carries it. */
+const failure = (path: string, e: unknown): SyncReport['errors'][number] => ({
+  path,
+  message: errorText(e),
+  ...(isTransient(e) ? { transient: true } : {}),
+});
 
 /** The scope a node at `path` is named under, read off a tree — the rule itself is `scopes.ts`. */
 const scopeAt = (tree: ReadonlyMap<string, ServerNode>, shareScopes: ReadonlyMap<string, string>, vaultScopeId: string, path: string): string => {
