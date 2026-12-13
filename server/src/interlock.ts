@@ -10,9 +10,9 @@
  * **The boolean is the part that could go wrong.** The refusal window is a sub-interval of holding the
  * lock for a backup — it opens when the lock is granted and never outlives it. Two variables for one
  * interval is two things to keep in step, and a `windowOpen` left true by a path that forgot it is a
- * server refusing every write until it restarts. Here, the window belongs to the hold: `release()` closes
- * both, whatever came before it. A backup may shut the window sooner, with `closeWindow()`, and go on
- * holding the lock while it writes down how the run ended (issue #536).
+ * server refusing every write until it restarts. Here, the window is a property of the hold: letting go
+ * drops both at once. A backup may shut the window sooner, with `closeWindow()`, and go on holding the
+ * lock while it writes down how the run ended (issue #536).
  *
  * **Two acquisitions, deliberately different, and each is a decision** (docs/08):
  *
@@ -47,21 +47,30 @@ export interface BackupHold {
   release: Release;
 }
 
-let windowOpen = false;
+/** The backup this process is taking, if any. One value for both questions, so they cannot disagree. */
+let held: { refusing: boolean; writtenDown: Promise<void> } | undefined;
 
-/** Whether writes are being refused right now — the one question the HTTP hook asks (D-114). */
-export const inRefusalWindow = (): boolean => windowOpen;
+/** Whether writes are being refused right now — what the HTTP hook asks of every write (D-114). */
+export const inRefusalWindow = (): boolean => held?.refusing ?? false;
 
-/** Open the window over a lock this connection has just been granted. */
-const openWindow = (lock: PoolClient): BackupHold => {
-  windowOpen = true;
-  const closeWindow = (): void => {
-    windowOpen = false;
-  };
+/** Whether a backup is being taken, including the moment after the window when it is being written down. */
+export const backupUnderway = (): boolean => held !== undefined;
+
+/** Resolves once no backup is being taken: at once when none is. */
+export const backupWrittenDown = async (): Promise<void> => held?.writtenDown;
+
+/** The hold over a lock this connection has just been granted, its window open. */
+const holdWithWindowOpen = (lock: PoolClient): BackupHold => {
+  let letGo!: () => void;
+  const hold = { refusing: true, writtenDown: new Promise<void>((resolve) => (letGo = resolve)) };
+  held = hold;
   return {
-    closeWindow,
+    closeWindow: () => {
+      hold.refusing = false;
+    },
     release: async () => {
-      closeWindow();
+      held = undefined;
+      letGo();
       await lock.query('SELECT pg_advisory_unlock($1)', [INTERLOCK_ID]);
     },
   };
@@ -82,7 +91,7 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<B
   if (waitMs <= 0) {
     const got = await lock.query<{ ok: boolean }>('SELECT pg_try_advisory_lock($1) AS ok', [INTERLOCK_ID]);
     if (!got.rows[0]?.ok) return undefined;
-    return openWindow(lock);
+    return holdWithWindowOpen(lock);
   }
   await lock.query(`SET lock_timeout = ${waitMs}`);
   try {
@@ -95,7 +104,7 @@ export const holdForBackup = async (lock: PoolClient, waitMs: number): Promise<B
     // there next. The timeout is this function's to set, so it is this function's to take back.
     await lock.query('SET lock_timeout = DEFAULT');
   }
-  return openWindow(lock);
+  return holdWithWindowOpen(lock);
 };
 
 /** Take the lock for a collector pass, or don't. No window: a sweep refuses nobody. */
