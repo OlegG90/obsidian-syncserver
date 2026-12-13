@@ -54,7 +54,7 @@ const afterRestore = (backup: { path?: string } | null = {}, local = { path: 'no
     return report;
   };
   const here = (): Record<string, string> => Object.fromEntries(vault.paths().map((p) => [p, vault.contents(p)!]));
-  return { server, vault, store, engine, firstPass, here };
+  return { server, synced: address, vault, store, engine, firstPass, here };
 };
 
 describe('what a pass after a restore could not send', () => {
@@ -166,7 +166,7 @@ describe('what the pass that heard of the restore could not reach', () => {
     assert.deepEqual(server.notes(), here());
   });
 
-  it('is under a folder deleted there, and comes back later: both texts are kept', async () => {
+  it('is under a folder deleted there, and is sent once that folder is back', async () => {
     const { server, engine, firstPass, here } = afterRestore();
     const node = server.nodes.get('node-note')!;
     node.orphaned = true;
@@ -176,8 +176,28 @@ describe('what the pass that heard of the restore could not reach', () => {
     node.orphaned = false;
     const second = await engine.sync();
 
-    assert.equal(second.conflicts.length, 1);
-    assert.deepEqual(here(), { 'note.md': OLDER, [second.conflicts[0]!.conflictPath]: NEWER });
+    assert.deepEqual([second.errors, second.conflicts], [[], []]);
+    assert.deepEqual(here(), { 'note.md': NEWER });
+    assert.deepEqual(server.notes(), here());
+  });
+
+  // Out of reach is not gone: the listing has it, with the very content this device synchronised.
+  it('owes nothing when the server has it unchanged: later news about it is ordinary news', async () => {
+    for (const later of ['edited', 'deleted']) {
+      const { server, synced, engine, firstPass, here } = afterRestore();
+      const node = server.nodes.get('node-note')!;
+      Object.assign(node, { address: synced, orphaned: true });
+
+      await firstPass();
+      node.orphaned = false;
+      if (later === 'edited') server.put('node-note', 'note.md', 'written elsewhere');
+      else server.nodes.delete('node-note');
+      const second = await engine.sync();
+
+      assert.deepEqual([second.errors, second.conflicts], [[], []], later);
+      assert.deepEqual(here(), later === 'edited' ? { 'note.md': 'written elsewhere' } : {});
+      assert.deepEqual(server.notes(), here(), later);
+    }
   });
 
   it('is marked no longer once it has been sent: a later edit elsewhere simply arrives', async () => {

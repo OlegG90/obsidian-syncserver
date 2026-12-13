@@ -107,6 +107,16 @@ describe('a folder whose key has not arrived', () => {
     assert.deepEqual([...out.tree.keys()], ['Shared']);
   });
 
+  it('still says which files are there, so that out of reach is not taken for gone (#540)', () => {
+    const nodes = [
+      node('a', ROOT, 'shared', VAULT_KEY),
+      node('b', 'a', 'one.md', SHARE_KEY, { sha256: 'addr-1' }),
+      node('c', 'deleted-folder', 'two.md', VAULT_KEY, { sha256: 'addr-2' }),
+      node('d', ROOT, 'three.md', VAULT_KEY, { sha256: 'addr-3' }),
+    ];
+    assert.deepEqual([...treeFrom(nodes, ROOT, keys()).unplaced], [['b', 'addr-1'], ['c', 'addr-2']]);
+  });
+
   it('reports one entry per scope even when several folders are named under it', () => {
     // One undelivered key is one thing to fix, however many folders it happens to name.
     const out = treeFrom(

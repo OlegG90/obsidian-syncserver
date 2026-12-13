@@ -379,7 +379,7 @@ export class SyncEngine {
     const remembered = this.rememberedTree(state.cursor, probe);
     const walked = remembered ?? { ...(await this.readServerTree(rootNodeId)), scopes: this.scopes.fingerprint() };
     if (!remembered) this.cache?.put(walked);
-    const { tree, cursor, unreadable, orphans } = walked;
+    const { tree, cursor, unreadable, orphans, unplaced } = walked;
     const byNodeId = new Map<string, ServerNode>();
     for (const n of tree.values()) byNodeId.set(n.nodeId, n);
 
@@ -503,7 +503,7 @@ export class SyncEngine {
     // Ahead of the first entry this pass may record, never behind it (docs/04): an entry newer than its
     // cursor would hide from the next pass that the server has gone back past it. Under any other policy
     // nothing is recorded before the end, and the cursor has the same word to keep until then.
-    if (ctx.policy.preferLocal) this.noteWhatWentBack(ctx);
+    if (ctx.policy.preferLocal) this.noteWhatWentBack(ctx, unplaced);
     else ctx.state.cursor = cursor;
 
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
@@ -596,11 +596,11 @@ export class SyncEngine {
    * Written, and not only acted on: the epoch is heard of once. What this pass fails to send is met by an
    * ordinary one, which has nothing but the state to tell it that the server's older text, or a node's
    * absence, is not news. Every entry is asked, those this pass cannot reach included — a share whose key
-   * is missing today is read by some later pass.
+   * is missing today is read by some later pass — and for those the listing still says what is there.
    */
-  private noteWhatWentBack(ctx: PassContext): void {
+  private noteWhatWentBack(ctx: PassContext, unplaced: ReadonlyMap<string, string>): void {
     for (const [path, known] of Object.entries(ctx.state.nodes)) {
-      const now = ctx.byNodeId.get(known.nodeId)?.address ?? null;
+      const now = ctx.byNodeId.get(known.nodeId)?.address ?? unplaced.get(known.nodeId) ?? null;
       const { nodeId, rev, plainHash, address } = known;
       // Without a hint, so that the entry is looked at again and the mark goes once it is settled.
       if (now !== address) ctx.state.nodes[path] = { nodeId, rev, plainHash, address, wentBackTo: now };
@@ -1467,7 +1467,7 @@ export class SyncEngine {
       // get to remove the old name. Written over only if nothing has been typed into it since; otherwise
       // that is the note, and the file under the old name is what has to leave.
       if (!unsent(known, plainHash)) return true;
-      await this.leave(file.path, target.path, coming, undefined, ctx);
+      await this.leave(file.path, target.path, coming, plainHash, ctx);
       return false;
     }
 

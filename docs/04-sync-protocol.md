@@ -708,12 +708,13 @@ saw — and a node missing from the walked tree under a continuous epoch deletes
 lost is uploaded as new.
 
 **What the server went back on is written into the state** (#540). Under an epoch that prefers the local
-copy, every file the state knows whose node now holds other content, or is not in the tree, is marked with
-what the server went back to, before anything is sent. The epoch is heard of by one pass only, so a file that
+copy, every file the state knows whose node now holds other content, or is not in the listing, is marked
+with what the server went back to, before anything is sent. The listing is asked and not the tree: a node
+this device cannot place, in a share whose key has not arrived, is not one the server lost. The epoch is heard of by one pass only, so a file that
 pass fails to send, or cannot reach, must not depend on it: a marked file is this device's edit of what the
 server holds, whichever pass meets it. It is sent with that as its base, so an edit another device made in
 between is a conflict rather than something to write over; and a marked file whose node is gone is uploaded
-again, not deleted.
+again, not deleted. It carries no timestamp hint, so every pass reads it until the two have met.
 
 ### What starts a pass
 
@@ -928,7 +929,7 @@ next pass, and the base of that write is still the version it was made from.
 file is settled first. A note that was itself renamed goes to its own new name, edits included, so a chain
 of renames is followed from its far end; names exchanged in a circle are freed by dropping one copy the
 server also has, which then comes down under its new name. Anything the server does not have — a file it has
-never seen, an unsent edit, and under a restore a copy nobody edited too — is kept as a conflict copy. A note whose old
+never seen, an unsent edit, a file the server went back on — is kept as a conflict copy. A note whose old
 path another note has taken is still a renamed note, not two versions of one; and one deleted there and
 untouched here gives way to it without a copy. A file that already holds what the server has at its path
 is simply that note: a pass killed half-way through leaves such files, and they are nobody's edit.
