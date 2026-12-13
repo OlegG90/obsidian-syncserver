@@ -104,26 +104,43 @@ export type Decision =
   /** Nothing else fits: upload it as a new node. */
   | { kind: 'push-new' };
 
+/**
+ * What a known node's content is owed, wherever the node now is.
+ *
+ * A name of its own because two callers ask: `decide`, for a node still at its path, and the engine once
+ * it has followed a rename made elsewhere (#537).
+ */
+export const contentStep = (
+  known: Pick<KnownNode, 'plainHash' | 'address'>,
+  plainHash: string,
+  address: string | null,
+  policy: SyncPolicy,
+): 'nothing' | 'pull' | 'push-edit' => {
+  // **Local and remote movement are separate facts.** Reading any difference as a local edit
+  // would let an unchanged stale local file overwrite a newer server version.
+  const localChanged = known.plainHash !== plainHash;
+  const remoteChanged = known.address !== address;
+
+  if (!localChanged && !remoteChanged) return 'nothing';
+
+  // Under a restore the server's "change" is the backup going backwards and our copy is the
+  // newer one, so the usual remote-wins pull is inverted into a push.
+  if (!localChanged && !policy.preferLocal) return 'pull';
+
+  return 'push-edit';
+};
+
 export const decide = (s: Situation): Decision => {
   const { meta, known, onServer, policy } = s;
 
   // The node this device knows is still at this path on the server.
   if (onServer && known && known.nodeId === onServer.nodeId) {
-    // **Local and remote movement are separate facts.** Reading any difference as a local edit
-    // would let an unchanged stale local file overwrite a newer server version.
-    const localChanged = known.plainHash !== meta.plainHash;
-    const remoteChanged = known.address !== onServer.address;
-
-    if (!localChanged && !remoteChanged) {
+    const step = contentStep(known, meta.plainHash, onServer.address, policy);
+    if (step === 'nothing') {
       const hintStale = known.mtime !== meta.mtime || known.size !== meta.size;
       return hintStale ? { kind: 'refresh-hint' } : { kind: 'nothing' };
     }
-
-    // Under a restore the server's "change" is the backup going backwards and our copy is the
-    // newer one, so the usual remote-wins pull is inverted into a push.
-    if (!localChanged && remoteChanged && !policy.preferLocal) return { kind: 'pull', node: onServer };
-
-    return { kind: 'push-edit', known, onServer };
+    return step === 'pull' ? { kind: 'pull', node: onServer } : { kind: 'push-edit', known, onServer };
   }
 
   // A node at this path, but not the one this device knows — deleted and recreated, or a fresh

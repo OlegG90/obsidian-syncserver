@@ -3,8 +3,8 @@
  *
  * Following the rename is two facts, not one: the file has a new path, and the file has — or has not
  * yet — been brought into step at it. The state may claim the second only once it is true, because the
- * next pass believes it. So everything here is asserted over TWO passes: the first fails or is
- * overtaken, and the second must still see what the first left undone.
+ * next pass believes it. So where the first pass fails or is overtaken there is a second one, and it must
+ * still see what the first left undone.
  */
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
@@ -17,7 +17,8 @@ import { openBlob, sealBlob } from '../src/crypto/blob.js';
 import { fromUtf8, randomBytes, toHex, utf8 } from '../src/crypto/bytes.js';
 import { unwrapContentKey } from '../src/crypto/scope.js';
 import { SyncEngine } from '../src/engine/engine.js';
-import { FakeVault } from './fake-vault.js';
+import type { VaultWire } from '../src/engine/wire.js';
+import { CountingVault } from './fake-vault.js';
 import { openedWith, Store, type VaultConstants } from './one-file-wire.js';
 import { scopesOf } from './vault-scopes.js';
 import { envelopesFor, rootRow, row } from './wire-shapes.js';
@@ -32,13 +33,14 @@ const nodeId = 'node-note';
  * `OneFileWire` accepts every PUT and forgets it, which is enough for one pass. These need the second
  * pass to meet what the first one did — and what another device did in between — so this one remembers.
  */
-class NoteServer {
+class NoteServer implements VaultWire {
   private readonly blobs = new Map<string, { bytes: Uint8Array; contentKey?: Uint8Array }>();
   private address: string;
   private rev = 2;
-  created = 0;
-  /** Refuse this many uploads, then recover — a backup under way, or no network. */
-  refuse: { call: 'putContent' | 'putBlob' | 'getBlob'; times: number } | undefined;
+  private created = 0;
+  /** Refuse the next call of this kind, then recover — a backup under way, or no network. */
+  refuseOnce: 'putContent' | 'putBlob' | 'getBlob' | undefined;
+  /** `has_more`, so the probe is never quiet and every pass walks the tree as it is by then. */
   probe: Delta | CursorRejected = { changes: [], events: [], next_cursor: 'cursor', has_more: true };
 
   constructor(public path: string, text: string) {
@@ -52,12 +54,12 @@ class NoteServer {
   }
 
   private maybeRefuse(call: string): void {
-    if (this.refuse?.call !== call || this.refuse.times === 0) return;
-    this.refuse.times--;
+    if (this.refuseOnce !== call) return;
+    this.refuseOnce = undefined;
     throw new Error('503 backup_in_progress');
   }
 
-  get current(): string {
+  get currentAddress(): string {
     return this.address;
   }
 
@@ -138,11 +140,11 @@ class NoteServer {
 /** This device had `old.md` in step as `base`; another one has renamed it to `to` since. */
 const renamedElsewhere = (local: string, { to = 'new.md', foldCase = false } = {}) => {
   const server = new NoteServer('old.md', 'base');
-  const vault = new FakeVault({ foldCase });
+  const vault = new CountingVault({ foldCase });
   vault.seed('old.md', local);
   const store = new Store({
     cursor: 'cursor',
-    nodes: { 'old.md': { nodeId, rev: 2, plainHash: toHex(sha256(utf8('base'))), address: server.current } },
+    nodes: { 'old.md': { nodeId, rev: 2, plainHash: toHex(sha256(utf8('base'))), address: server.currentAddress } },
   });
   server.rename(to);
   const engine = new SyncEngine(server, vaultId, scopesOf(openedWith(V), V.kv), vault, store);
@@ -153,7 +155,7 @@ describe('a remote rename met by a local edit whose upload fails', () => {
   for (const call of ['putContent', 'putBlob'] as const) {
     it(`sends the edit on the next pass when ${call} was refused once`, async () => {
       const { server, vault, engine } = renamedElsewhere('base, edited here');
-      server.refuse = { call, times: 1 };
+      server.refuseOnce = call;
 
       const first = await engine.sync();
       assert.equal(first.errors.length, 1, 'the refusal is reported');
@@ -170,7 +172,7 @@ describe('a remote rename met by a local edit whose upload fails', () => {
   it('sends it after a rename that changed only the letter case, too', async () => {
     // Renamed in place, so the timestamp does not move: a hint recorded here would match exactly.
     const { server, engine } = renamedElsewhere('base, edited here', { to: 'Old.md', foldCase: true });
-    server.refuse = { call: 'putContent', times: 1 };
+    server.refuseOnce = 'putContent';
 
     await engine.sync();
     await engine.sync();
@@ -180,7 +182,7 @@ describe('a remote rename met by a local edit whose upload fails', () => {
 
   it('keeps both versions when somebody edits the note before the next pass', async () => {
     const { server, vault, engine } = renamedElsewhere('base, edited here');
-    server.refuse = { call: 'putContent', times: 1 };
+    server.refuseOnce = 'putContent';
 
     await engine.sync();
     server.edit('edited there');
@@ -196,7 +198,7 @@ describe('a remote rename met by a local edit whose upload fails', () => {
     // server has now would make the precondition pass, and the edit made there would be overwritten.
     const { server, vault, engine } = renamedElsewhere('base, edited here');
     server.edit('edited there');
-    server.refuse = { call: 'putContent', times: 1 };
+    server.refuseOnce = 'putContent';
 
     await engine.sync();
     const second = await engine.sync();
@@ -219,12 +221,13 @@ describe('a note renamed and edited elsewhere, untouched here', () => {
     assert.deepEqual(vault.paths(), ['new.md']);
     assert.equal(vault.contents('new.md'), 'edited there');
     assert.deepEqual(report.conflicts, []);
+    assert.deepEqual(report.pulled.map((p) => p.isNew), [false], 'changed, not new: this device had it as old.md');
   });
 
   it('is pulled on the next pass when the download failed', async () => {
     const { server, vault, engine } = renamedElsewhere('base');
     server.edit('edited there');
-    server.refuse = { call: 'getBlob', times: 1 };
+    server.refuseOnce = 'getBlob';
 
     const first = await engine.sync();
     assert.equal(first.errors.length, 1);
@@ -246,13 +249,49 @@ describe('a note renamed and edited elsewhere, untouched here', () => {
   });
 
   it('costs nothing more when only the name changed: no transfer, and no read next time', async () => {
-    const { server, store, vault, engine } = renamedElsewhere('base');
+    const { vault, engine } = renamedElsewhere('base');
+
+    const report = await engine.sync();
+    assert.deepEqual([report.pulled, report.pushed, report.errors], [[], [], []]);
+
+    vault.reads = 0;
+    await engine.sync();
+    assert.equal(vault.reads, 0);
+  });
+});
+
+describe('an edit saved while the pass was on its way to the renamed file', () => {
+  /** The edit lands after the pass measured the file and before its turn comes. */
+  const editedMidPass = (over?: Parameters<typeof renamedElsewhere>[1]) => {
+    const rig = renamedElsewhere('base', over);
+    const { server, vault } = rig;
+    const walk = server.dedupLookup.bind(server);
+    server.dedupLookup = async () => {
+      if (vault.contents('old.md') === 'base') vault.seed('old.md', 'base, edited just now');
+      return walk();
+    };
+    return rig;
+  };
+
+  for (const over of [{}, { to: 'Old.md', foldCase: true }]) {
+    it(`is sent${'to' in over ? ', after a change of letter case too' : ''}`, async () => {
+      const { server, engine } = editedMidPass(over);
+
+      await engine.sync();
+      await engine.sync();
+
+      assert.equal(server.text(), 'base, edited just now');
+    });
+  }
+
+  it('is kept beside the version that was written there', async () => {
+    const { server, vault, engine } = editedMidPass();
+    server.edit('edited there');
 
     const report = await engine.sync();
 
-    assert.deepEqual([report.pulled, report.pushed, report.errors], [[], [], []]);
-    const { mtime, size, address } = store.state.nodes['new.md']!;
-    assert.deepEqual({ mtime, size }, await vault.stat('new.md'), 'the hint is the vault’s own');
-    assert.equal(address, server.current);
+    assert.equal(vault.contents('new.md'), 'edited there');
+    assert.equal(report.conflicts.length, 1);
+    assert.equal(vault.contents(report.conflicts[0]!.conflictPath), 'base, edited just now');
   });
 });

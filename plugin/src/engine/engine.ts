@@ -54,7 +54,7 @@ import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import type { StateStore, VaultState } from './state.js';
-import { decide, type LocalMeta, type SyncPolicy } from './reconcile.js';
+import { contentStep, decide, type LocalMeta, type SyncPolicy } from './reconcile.js';
 import { isSyncable, type VaultAdapter, type VaultFile } from './vault.js';
 import { foldersToAsk, isShareRoot, planFolders, removeVanished, type FolderPlanInput } from './folder-plan.js';
 import { basePath, folderMoves, parentPath, type FolderMove, type Vanished } from './rename.js';
@@ -230,8 +230,11 @@ interface PassContext {
    * the emptied folder is removed once the walk is done with them.
    */
   crossed: string[];
-  /** The paths this device had synced when the pass began — what "new here" is measured against (#447). */
-  knownBefore: ReadonlySet<string>;
+  /**
+   * The paths this device had synced when the pass began — what "new here" is measured against (#447) —
+   * and the new names of those renamed elsewhere, as the pass follows them.
+   */
+  knownBefore: Set<string>;
   /** Share root → whether `knownBefore` held any of its files: asked once per share, not once per file. */
   sharesKnown: Map<string, boolean>;
   state: VaultState;
@@ -1287,7 +1290,10 @@ export class SyncEngine {
    * An edit made there along with the rename comes down in the same pass.
    */
   private async applyRemoteRename(file: VaultFile, m: LocalMeta, known: { nodeId: string; plainHash: string; address: string }, movedTo: ServerNode, ctx: PassContext): Promise<void> {
-    const localChanged = known.plainHash !== m.plainHash;
+    // Measured again, because `m` is from before the walk: an edit saved since then is in the bytes about
+    // to move, and neither the hint nor the pull below may take it for text already synchronised.
+    const plain = await this.vault.read(file.path);
+    const moved: LocalMeta = { ...m, plainHash: toHex(sha256(plain)), size: plain.length };
 
     if (file.path.toLowerCase() === movedTo.path.toLowerCase()) {
       // **Only the letter case changed** (#421). Where case does not count, the new name IS the
@@ -1296,32 +1302,32 @@ export class SyncEngine {
       await this.vault.rename(file.path, movedTo.path);
     } else {
       // Destination first, source after — the ordering rule at the top of this file (#239).
-      const plain = await this.vault.read(file.path);
       await this.vault.write(movedTo.path, plain, file.mtime);
       await this.vault.delete(file.path);
     }
 
     delete ctx.state.nodes[file.path];
-    // **What was last synchronised, not what is on disk or on the server now** (issue #537): an edit
-    // either side still owes is dealt with below, and until that succeeds the state has to go on saying
-    // so. The edit's own hash here would make a refused upload look finished to every later pass; the
-    // server's new address would let the next write over an edit nobody here has seen.
+    // **What was last synchronised, not what is on disk or on the server now** (#537): an edit either
+    // side still owes is dealt with below, and until that succeeds the state has to go on saying so. The
+    // edit's own hash here would make a refused upload look finished to every later pass; the server's
+    // new address would let the next write over an edit nobody here has seen.
     //
     // The hint is the vault's word on a file this device wrote a moment ago, not `m`, which describes the
     // old path. With an edit in hand there is none: it would match, and the next pass would not read.
     ctx.state.nodes[movedTo.path] = {
       nodeId: known.nodeId, rev: movedTo.rev, plainHash: known.plainHash, address: known.address,
-      ...(localChanged ? {} : await this.hintFor(movedTo.path)),
+      ...(moved.plainHash === known.plainHash ? await this.hintFor(movedTo.path) : {}),
     };
     ctx.handled.add(movedTo.path);
+    // This device had the file, under another name: new text for it is a change, not an arrival (#447).
+    ctx.knownBefore.add(movedTo.path);
     ctx.report.renamed.push({ from: file.path, to: movedTo.path });
 
-    // The content is a separate question from the name, answered as `decide` answers it for a file that
-    // stayed put: our edit goes up against the node at its new path, theirs comes down.
-    const remoteChanged = known.address !== movedTo.address;
-    if (localChanged || (remoteChanged && ctx.policy.preferLocal)) {
-      await this.pushEdit({ path: movedTo.path, mtime: file.mtime, size: m.size }, m, known, movedTo, ctx);
-    } else if (remoteChanged) {
+    // The content is a separate question from the name, and the same one as for a file that stayed put.
+    const step = contentStep(known, moved.plainHash, movedTo.address, ctx.policy);
+    if (step === 'push-edit') {
+      await this.pushEdit({ path: movedTo.path, mtime: file.mtime, size: moved.size }, moved, known, movedTo, ctx);
+    } else if (step === 'pull') {
       await this.pull([movedTo], ctx);
     }
   }
