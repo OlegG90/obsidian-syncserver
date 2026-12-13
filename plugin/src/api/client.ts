@@ -148,7 +148,7 @@ const parseDetails = (body: string): Record<string, unknown> => {
 /** The one sealing this client writes (`crypto/blob.ts`), named on every blob it uploads. */
 const ENC_ALG = 'xchacha20-poly1305';
 
-/** docs/04: 8 MB per part, and the same number is the threshold for using parts at all. */
+/** docs/04: 8 MB per part, up and down, and for an upload also the threshold for using parts at all. */
 const PART_BYTES = 8 * 1024 * 1024;
 
 
@@ -338,7 +338,7 @@ export class SyncClient {
     /**
      * The part size of a resumable upload, and by that fact the threshold above which one
      * is used at all — docs/04 makes them one number, because a one-part resumable upload
-     * costs a retry exactly what a retried `POST` costs.
+     * costs a retry exactly what a retried `POST` costs. A download asks for as much at a time.
      *
      * The server enforces this as a **ceiling**, so a smaller value is always legal; a test
      * lowers it to exercise several parts without moving megabytes.
@@ -923,12 +923,45 @@ export class SyncClient {
     return JSON.parse(done.text()) as { sha256: string; size: number };
   }
 
-  /** `undefined` for 404, which here means "you hold no live reference to it" (D-20), not "it is gone". */
+  /**
+   * `undefined` for 404, which here means "you hold no live reference to it" (D-20), not "it is gone".
+   *
+   * **Never asked for whole** (docs/04, issue #549). On Android `requestUrl` carries an answer to the
+   * page as one base64 string on a heap of 256 MB, and running out there ends Obsidian: the error is on a
+   * thread of the app's own, where nothing here can catch it.
+   */
   async getBlob(sha256: string): Promise<Uint8Array | undefined> {
-    const res = await this.send({ method: 'GET', path: `/blobs/${sha256}`, headers: {}, timeoutMs: BLOB_TIMEOUT_MS });
-    if (res.status === 404) return undefined;
-    if (res.status !== 200) throw refused(res);
-    return res.bytes;
+    let whole: Uint8Array | undefined;
+    let offset = 0;
+    do {
+      const res = await this.send({
+        method: 'GET',
+        path: `/blobs/${sha256}`,
+        headers: { range: `bytes=${offset}-${offset + this.partBytes - 1}` },
+        timeoutMs: BLOB_TIMEOUT_MS,
+      });
+      if (res.status === 404) return undefined;
+      // `Range` is a request, not an order: something in between may drop it and send everything.
+      if (res.status === 200) return res.bytes;
+      if (res.status !== 206) throw refused(res);
+
+      const range = res.headers['content-range'];
+      const size = whole?.length ?? Number(range?.split('/')[1]);
+      const end = offset + res.bytes.length;
+      if (res.bytes.length === 0 || end > size || range !== `bytes ${offset}-${end - 1}/${size}`) {
+        throw new Error(
+          `the server sent the wrong part of a file: asked from byte ${offset}${whole ? ` of ${size}` : ''}, ` +
+            `got ${res.bytes.length} bytes marked ${range ? `"${range}"` : 'with no Content-Range'}`,
+        );
+      }
+      // The ordinary note: one part is all of it, and there is nothing to put together.
+      if (res.bytes.length === size) return res.bytes;
+
+      whole ??= new Uint8Array(size);
+      whole.set(res.bytes, offset);
+      offset = end;
+    } while (offset < whole.length);
+    return whole;
   }
 
   /**

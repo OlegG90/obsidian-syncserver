@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ApiError, SyncClient } from '../src/api/client.js';
+import { randomBytes } from '../src/crypto/bytes.js';
 import { UnreachableError, type HttpRequest, type HttpResponse, type Transport } from '../src/api/transport.js';
 
 const ok = (body: unknown, status = 200): HttpResponse => {
@@ -352,5 +353,93 @@ describe('SyncClient keeps a pairing waiting through a backup', () => {
       () => claimingAgainst(fail(409, 'already_settled')).claimPairing('p', body),
       (e: unknown) => e instanceof ApiError && e.code === 'already_settled',
     );
+  });
+});
+
+describe('SyncClient never asks for a whole file at once (issue #549)', () => {
+  const PART = 512;
+  const ADDRESS = 'a'.repeat(64);
+
+  const binary = (status: number, bytes: Uint8Array, contentRange?: string): HttpResponse => ({
+    status,
+    headers: contentRange === undefined ? {} : { 'content-range': contentRange },
+    text: () => '',
+    bytes,
+  });
+
+  /** A server holding one blob, answering `Range` the way the real one does, or as `answer` says instead. */
+  const holding = (
+    blob: Uint8Array,
+    { answer, partBytes }: { answer?: (n: number) => HttpResponse | undefined; partBytes?: number | undefined } = {},
+  ) => {
+    const sizes: number[] = [];
+    let asked = 0;
+    const transport: Transport = async (req) => {
+      const instead = answer?.(++asked);
+      if (instead) return instead;
+      const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(req.headers['range'] ?? '') ?? assert.fail('asked for everything');
+      const bytes = blob.slice(Number(from), Number(to) + 1);
+      sizes.push(bytes.length);
+      return binary(206, bytes, `bytes ${from}-${Number(from) + bytes.length - 1}/${blob.length}`);
+    };
+    return { client: new SyncClient('http://x', transport, undefined, partBytes), sizes, asked: () => asked };
+  };
+
+  it('puts a large one together from parts, none of them over 8 MB', async () => {
+    // The real part size, once: that number is what keeps a phone's heap out of it.
+    const part = 8 * 1024 * 1024;
+    const blob = randomBytes(2 * part + 5);
+    const { client, sizes } = holding(blob);
+
+    const back = await client.getBlob(ADDRESS);
+
+    assert.ok(back && Buffer.from(back).equals(blob), 'the same bytes, in the same order');
+    assert.deepEqual(sizes, [part, part, 5]);
+  });
+
+  it('asks once for a file of up to exactly one part', async () => {
+    for (const size of [1, PART]) {
+      const { client, sizes } = holding(randomBytes(size), { partBytes: PART });
+      assert.equal((await client.getBlob(ADDRESS))?.length, size);
+      assert.deepEqual(sizes, [size]);
+    }
+  });
+
+  it('takes the whole file from something in between that drops Range', async () => {
+    const blob = randomBytes(3 * PART);
+    const { client, asked } = holding(blob, { partBytes: PART, answer: () => binary(200, blob) });
+    assert.deepEqual(await client.getBlob(ADDRESS), blob);
+    assert.equal(asked(), 1);
+  });
+
+  it('answers as for any blob it no longer holds when the reference goes between two parts', async () => {
+    const { client } = holding(randomBytes(PART + 1), {
+      partBytes: PART,
+      answer: (n) => (n === 2 ? fail(404, 'not_found') : undefined),
+    });
+    assert.equal(await client.getBlob(ADDRESS), undefined);
+  });
+
+  it('refuses a part that is not the one it asked for, rather than putting it in the file', async () => {
+    const asIfRight = `bytes ${PART}-${PART}/${PART + 1}`;
+    const wrong: [what: string, second: HttpResponse, said: string][] = [
+      ['the first part again', binary(206, randomBytes(PART), `bytes 0-${PART - 1}/${PART + 1}`), `got ${PART} bytes marked "bytes 0-`],
+      ['another length', binary(206, randomBytes(1), `bytes ${PART}-${PART}/${PART + 2}`), `/${PART + 2}"`],
+      ['more than is left', binary(206, randomBytes(2), asIfRight), 'got 2 bytes'],
+      ['nothing at all', binary(206, new Uint8Array(0), asIfRight), 'got 0 bytes'],
+      ['no word on where it belongs', binary(206, randomBytes(1)), 'with no Content-Range'],
+    ];
+    for (const [what, second, said] of wrong) {
+      const { client, asked } = holding(randomBytes(PART + 1), {
+        partBytes: PART,
+        answer: (n) => (n === 2 ? second : undefined),
+      });
+      await assert.rejects(
+        client.getBlob(ADDRESS),
+        (e: Error) => e.message.includes(`asked from byte ${PART} of ${PART + 1}`) && e.message.includes(said),
+        what,
+      );
+      assert.equal(asked(), 2, `${what}: and it does not go on asking`);
+    }
   });
 });

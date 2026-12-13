@@ -134,9 +134,9 @@ property of the machine, which no server can know and the client cannot honestly
 **Reckon on a file costing twice its size in memory, briefly.** One nonce and one Poly1305 tag cover the
 whole ciphertext ([06](06-key-model.md)), so a blob is sealed and opened in one pass over the whole value —
 there is no chunk that can be encrypted and released before the next is read. Sending holds the plaintext
-and the sealed blob together; receiving holds the ciphertext and the plaintext. Resumable upload
-([04](04-sync-protocol.md)) divides what crosses the *wire*, not what is held in memory, and Obsidian's
-request API buffers a whole request and a whole response besides.
+and the sealed blob together; receiving holds the ciphertext and the plaintext. Parts
+([04](04-sync-protocol.md)) divide what crosses the *wire*, not what the plugin holds. They do bound what
+Obsidian's request API buffers besides, which is a whole request and a whole response: one part, not one file.
 
 On a desktop this is irrelevant — the 2 GB ceiling is reached long before the memory is. On a phone, where
 the plugin runs in a WebView working within a few hundred megabytes and the operating system ends the
