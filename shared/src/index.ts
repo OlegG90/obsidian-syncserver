@@ -71,6 +71,9 @@ export type RefusalCode =
   | 'not_approved'
   // The backup window (D-114, D-142): this write, not now — ask again once it closes.
   | 'backup_in_progress'
+  // The whole server is waiting for a person (D-92, D-107): asking again brings nothing nearer.
+  | 'bootstrap_pending'
+  | 'restore_pending'
   // A vault that is not the caller's to remove yet.
   | 'named_by_a_share'
   | 'vault_exists'

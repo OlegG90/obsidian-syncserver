@@ -10,7 +10,8 @@
  *
  * The entry points differ in whether they may ask for the passphrase, and in what they do when
  * something else is running. A push notification is a hint (docs/04): it must never prompt, and it
- * waits its turn. The manual command prompts when locked and says so when a sync is already running.
+ * waits its turn; so does the retry of a pass the server could not take. The manual command prompts when
+ * locked and says so when a sync is already running.
  *
  * Everything Obsidian is injected, so the module is testable where the plugin class is
  * not (sync.test.ts).
@@ -19,7 +20,7 @@ import type { PassOptions, SyncReport } from './engine/engine.js';
 import { categories, eventSentence, priority, summary } from './engine/report.js';
 import type { SyncPhase } from './obsidian/status.js';
 import { exclusively, type Gate } from './gate.js';
-import { isPassing } from './api/client.js';
+import { isTransient } from './api/client.js';
 import { errorText } from './error-text.js';
 import type { Unlock } from './unlock.js';
 
@@ -83,13 +84,16 @@ export interface SyncCoordinator {
 /** What a pass calls itself while it holds the gate — and how `soon` recognises one in flight. */
 const A_SYNC = 'a sync';
 
-/**
- * How long after a pass that met a passing failure the next one starts (docs/04, issue #532).
- *
- * A backup holds its window for minutes and the upload limit counts over one, so asking sooner mostly
- * buys a second refusal — and every ask walks the server's tree.
- */
+/** How long after a pass that met a transient failure the next one starts; each one after it waits twice as long. */
 export const RETRY_MS = 60_000;
+
+/**
+ * How many such passes in a row, which is about an hour of them.
+ *
+ * Bounded because a pass is not free to the server: a file sent in parts is sealed afresh each time, so
+ * every attempt cut short leaves parts behind, and those count against the account for a day.
+ */
+export const RETRIES = 6;
 
 export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator => {
   /**
@@ -155,24 +159,32 @@ export const openSyncCoordinator = (deps: SyncCoordinatorDeps): SyncCoordinator 
       });
       deps.setPhase({ kind: 'idle', at: Date.now(), report });
       render(report, attended);
-      if (report.errors.some((failed) => failed.passing)) retryLater();
+      retryAfter(report.errors.some((failed) => failed.transient), attended);
     } catch (e) {
       const message = errorText(e);
       deps.setPhase({ kind: 'failed', message, at: Date.now() });
       tellStanding([message], 10000, attended);
-      if (isPassing(e)) retryLater();
+      retryAfter(isTransient(e), attended);
     }
   };
 
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let retries = 0;
 
   /**
-   * Nothing else brings this pass: the edit that was refused has already settled, and a server that
-   * refuses writes keeps its connections, so no new one arrives. It goes the way of a hint — unattended,
-   * and behind whatever is running. A pass that starts first takes its place.
+   * Follow a pass that met a transient failure with another (docs/04, issue #532). It goes the way of a
+   * hint — unattended, and behind whatever is running — and a pass that starts first takes its place.
    */
-  const retryLater = (): void => {
-    if (!stopped) retry = setTimeout(hint, RETRY_MS);
+  const retryAfter = (transient: boolean, attended: boolean): void => {
+    // A press starts the count again: somebody is there, and asked for this to go through.
+    if (!transient || attended) retries = 0;
+    if (!transient || stopped || retries === RETRIES) return;
+    // Counted when it fires, so passes brought by something else use none of them up: somebody typing
+    // through a backup starts one after every pause, and the last edit still needs its retry.
+    retry = setTimeout(() => {
+      retries++;
+      hint();
+    }, RETRY_MS * 2 ** retries);
   };
 
   /** What `tellStanding` said last, to tell news from a repeat. */

@@ -48,7 +48,7 @@ import type { TreeCache, WalkedTree } from './tree-cache.js';
 import { remapState, remapTree } from './remap.js';
 import type { ServerNode } from './wire.js';
 import type { VaultWire } from './wire.js';
-import { isPassing, type Envelope } from '../api/client.js';
+import { isTransient, type Envelope } from '../api/client.js';
 import { openBlob, sealBlob } from '../crypto/blob.js';
 import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
@@ -118,8 +118,8 @@ export interface SyncReport {
    * deliver the key, or pair this device — and nothing more.
    */
   unreadable: UnreadableFolder[];
-  /** `passing`: the reason ends by itself, so the same pass a little later would not meet it (docs/04). */
-  errors: { path: string; message: string; passing?: boolean }[];
+  /** `transient`: the reason ends by itself, so a later pass may not meet it (docs/04). */
+  errors: { path: string; message: string; transient?: boolean }[];
 }
 
 
@@ -1447,7 +1447,7 @@ const depth = (path: string): number => path.split('/').length;
 const failure = (path: string, e: unknown): SyncReport['errors'][number] => ({
   path,
   message: errorText(e),
-  ...(isPassing(e) ? { passing: true } : {}),
+  ...(isTransient(e) ? { transient: true } : {}),
 });
 
 /** The scope a node at `path` is named under, read off a tree — the rule itself is `scopes.ts`. */
