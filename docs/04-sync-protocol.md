@@ -660,14 +660,20 @@ Local changes go out first. The reverse order hides conflicts: the client would
 apply the server's version over its own and only then discover there was a conflict.
 
 **What a pass has done is recorded while it runs, not only at its end** (issue #533). An app can be killed
-between any two files, and on a phone it routinely is. A pulled file the state does not describe reads as
-an edit made on this device, and once the server has moved past it the two look like a conflict. So the
-client saves its state after the first file it changes and at most every two seconds from then on, and an
-interrupted pass leaves unrecorded only what came after the last save.
+between any two files, and on a phone it routinely is. A pulled or moved file the state does not describe
+reads as an edit made on this device, and once the server has moved past it the two look like a conflict.
+So the client saves its state after the first file it changes and at most every two seconds from then on,
+and an interrupted pass leaves unrecorded only what came after the last save.
 
-**The cursor waits for the end.** It is what tells the next pass that the server was restored or reset, and
-a pass that was cut short has not finished answering that. Only a device's first pass, which has none yet,
-records its walk's cursor with the first files, so that they are never read without one.
+**The cursor of the walk is saved with them.** A recorded entry newer than the recorded cursor would hide a
+server that has since gone back to a point between the two: the cursor would still verify, and a file this
+device had just received would read as deleted there. Saving the cursor early claims nothing that is not
+done, because what is left to do is found by comparing the tree with the state and not by the cursor.
+
+**A pass that prefers the local copy records nothing until it ends** — `restore`, `cursor_unverifiable`,
+`reset`. Its cursor is how the next pass learns that the server moved, so it has to wait; and under that
+policy a file the state knows is pushed over a server copy that differs, so an entry left by an unfinished
+pass would overwrite what another device wrote in between.
 
 ### What the client reads before it decides anything
 

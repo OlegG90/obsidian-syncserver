@@ -495,10 +495,10 @@ export class SyncEngine {
       return ctx.report;
     }
 
-    // A first pass has no cursor to keep, and what it records along the way needs one: entries with no
-    // provenance would be read against whatever server the next pass meets, a restored one included.
-    // Any other pass keeps the cursor it came with until it is done (`record`).
-    ctx.state.cursor ??= cursor;
+    // Ahead of the first entry this pass may record, never behind it (docs/04): an entry newer than its
+    // cursor would hide from the next pass that the server has gone back past it. Under any other policy
+    // nothing is recorded before the end, and the cursor has the same word to keep until then.
+    if (!ctx.policy.preferLocal) ctx.state.cursor = cursor;
 
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
     // plus a new path holding the same bytes, and the pairing has to be decided BEFORE the
@@ -527,6 +527,7 @@ export class SyncEngine {
     // whole-folder case before the per-file walk, so the children are not moved individually
     // and the empty source folder does not linger on the server.
     await this.moveRenamedFolders(local, here, ctx);
+    await this.record(ctx);
 
     while (ctx.queue.length) {
       const file = ctx.queue.shift()!;
@@ -615,19 +616,23 @@ export class SyncEngine {
   }
 
   /**
-   * Put what the pass has done so far in the store, at most every `RECORD_MS` (issue #533).
+   * Put what the pass has done so far in the store, at most every `RECORD_MS` (docs/04, issue #533).
    *
-   * The app can be killed at any await, and a phone does it routinely. By then the pulled files are on
-   * disk, and one the store does not describe reads as an edit made here.
+   * **Not while the local copy is preferred.** There a known file that differs from the server's is
+   * pushed over it, so an entry recorded by a pass that never finished would let the next one, still
+   * under that policy, write over what another device has put there since.
    *
-   * **The cursor is not moved**, because it speaks for the whole pass: it is how the next one learns
-   * that the server was restored, and a pass cut short has files it never got to under that policy.
+   * A failure is not the pass's: the save at its end is the one that has to succeed, and it reports.
    */
   private async record(ctx: PassContext): Promise<void> {
-    if (!ctx.unrecorded || Date.now() - ctx.recordedAt < RECORD_MS) return;
-    await this.store.save(ctx.state);
+    if (ctx.policy.preferLocal || !ctx.unrecorded || Date.now() - ctx.recordedAt < RECORD_MS) return;
     ctx.unrecorded = false;
     ctx.recordedAt = Date.now();
+    try {
+      await this.store.save(ctx.state);
+    } catch (e) {
+      console.error('SyncServer: could not record a pass under way', e);
+    }
   }
 
   /**
@@ -945,6 +950,7 @@ export class SyncEngine {
         });
         ctx.tree = remapTree(ctx.tree, move.from, move.to, out.rev);
         ctx.state.nodes = remapState(ctx.state.nodes, move.from, move.to);
+        ctx.unrecorded = true;
         for (const child of move.children) {
           ctx.vanished.delete(child.hash);
           ctx.handled.add(child.to);
