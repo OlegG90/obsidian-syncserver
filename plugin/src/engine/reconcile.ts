@@ -24,7 +24,7 @@
  * so a second file with the same bytes cannot claim it, is the caller's act.
  */
 import { renameSourceFor, type Vanished } from './rename.js';
-import type { KnownNode } from './state.js';
+import { unsent, type KnownNode } from './state.js';
 import type { ServerNode } from './wire.js';
 
 /**
@@ -52,7 +52,10 @@ export interface SyncPolicy {
   pushDeletes: boolean;
   /** A known node missing from the walked tree deletes the local copy. */
   applyRemoteDeletes: boolean;
-  /** Content the server lost is re-uploaded, not pulled over our newer copy. */
+  /**
+   * Content the server lost is re-uploaded, not pulled over our newer copy. Not read by `decide`: the pass
+   * writes it into the state first, as `wentBackTo`, so that the next pass answers the same.
+   */
   preferLocal: boolean;
 }
 
@@ -111,10 +114,9 @@ export type Decision =
  * it has followed a rename made elsewhere (#537).
  */
 export const contentStep = (
-  known: Pick<KnownNode, 'plainHash' | 'address'>,
+  known: Pick<KnownNode, 'plainHash' | 'address' | 'wentBackTo'>,
   plainHash: string,
   address: string | null,
-  policy: SyncPolicy,
 ): 'nothing' | 'pull' | 'push-edit' => {
   // **Local and remote movement are separate facts.** Reading any difference as a local edit
   // would let an unchanged stale local file overwrite a newer server version.
@@ -122,12 +124,8 @@ export const contentStep = (
   const remoteChanged = known.address !== address;
 
   if (!localChanged && !remoteChanged) return 'nothing';
-
-  // Under a restore the server's "change" is the backup going backwards and our copy is the
-  // newer one, so the usual remote-wins pull is inverted into a push.
-  if (!localChanged && !policy.preferLocal) return 'pull';
-
-  return 'push-edit';
+  // A server that went back has not moved on: its "change" is the backup's older text, and ours the newer.
+  return unsent(known, plainHash) ? 'push-edit' : 'pull';
 };
 
 export const decide = (s: Situation): Decision => {
@@ -135,7 +133,7 @@ export const decide = (s: Situation): Decision => {
 
   // The node this device knows is still at this path on the server.
   if (onServer && known && known.nodeId === onServer.nodeId) {
-    const step = contentStep(known, meta.plainHash, onServer.address, policy);
+    const step = contentStep(known, meta.plainHash, onServer.address);
     if (step === 'nothing') {
       const hintStale = known.mtime !== meta.mtime || known.size !== meta.size;
       return hintStale ? { kind: 'refresh-hint' } : { kind: 'nothing' };
@@ -158,7 +156,7 @@ export const decide = (s: Situation): Decision => {
   // A node at this path, but not the one this device knows — deleted and recreated, or a fresh adoption.
   if (onServer) {
     // Ours was deleted there and nothing was typed here, so there is no second version to keep.
-    if (known && policy.applyRemoteDeletes && known.plainHash === meta.plainHash) return { kind: 'pull', node: onServer };
+    if (known && policy.applyRemoteDeletes && !unsent(known, meta.plainHash)) return { kind: 'pull', node: onServer };
     return { kind: 'conflict', onServer };
   }
 
@@ -166,8 +164,7 @@ export const decide = (s: Situation): Decision => {
   if (known) {
     // Gone entirely: deleted on the server, or lost to a restore. The policy knows which, and a
     // local edit worth keeping outranks either.
-    const localChanged = known.plainHash !== meta.plainHash;
-    if (policy.applyRemoteDeletes && !localChanged) return { kind: 'remove-local' };
+    if (policy.applyRemoteDeletes && !unsent(known, meta.plainHash)) return { kind: 'remove-local' };
     return { kind: 'push-new' };
   }
 

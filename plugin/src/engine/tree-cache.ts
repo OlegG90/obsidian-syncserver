@@ -43,6 +43,8 @@ export interface WalkedTree {
   unreadable: UnreadableFolder[];
   /** Nodes whose parent the listing does not hold (#432) — left out of `tree`, by id. */
   orphans: string[];
+  /** Files left out of `tree` for want of a path, by id, with the address each has. */
+  unplaced: Map<string, string>;
 }
 
 export interface TreeCache {
@@ -57,6 +59,7 @@ const copy = (w: WalkedTree): WalkedTree => ({
   tree: new Map(w.tree),
   unreadable: [...w.unreadable],
   orphans: [...w.orphans],
+  unplaced: new Map(w.unplaced),
 });
 
 export const openTreeCache = (): TreeCache => {

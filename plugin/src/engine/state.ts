@@ -29,7 +29,17 @@ export interface KnownNode {
    */
   mtime?: number;
   size?: number;
+  /**
+   * The server went back — a restore — and this is the address it went back to, or `null` when it had no
+   * such node (#540). Content this device never read, so whatever is on disk is an edit of it, owed until
+   * the two have met. `plainHash` and `address` go on describing what was last synchronised.
+   */
+  wentBackTo?: string | null | undefined;
 }
+
+/** Whether a file holding this is work the server does not have. */
+export const unsent = (known: Pick<KnownNode, 'plainHash' | 'wentBackTo'>, plainHash: string): boolean =>
+  known.wentBackTo !== undefined || known.plainHash !== plainHash;
 
 export interface VaultState {
   /** The delta cursor, opaque and signed by the server. */

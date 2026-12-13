@@ -22,6 +22,9 @@
  * vault is a real place; a guess that lands there looks like a decision. Their ids come back as
  * `orphans`, so the pass can leave their local copies alone, and everything below them goes too.
  *
+ * **What has no path here is still on the server**, and `unplaced` says with which content: a pass that asks
+ * whether the server lost a file may not take "this device cannot place it" for an answer (#540).
+ *
  * **A file is a node with an address; a folder is one without.** The server does not label them, and
  * asking it to would be asking it to know something about content it cannot see.
  *
@@ -61,16 +64,19 @@ export const treeFrom = (
   nodes: readonly Change[],
   rootNodeId: string,
   keys: NameKeys,
-): { tree: Map<string, ServerNode>; unreadable: UnreadableFolder[]; orphans: string[] } => {
+): { tree: Map<string, ServerNode>; unreadable: UnreadableFolder[]; orphans: string[]; unplaced: Map<string, string> } => {
   const pathOf = new Map<string, string>([[rootNodeId, '']]);
   const tree = new Map<string, ServerNode>();
   const skipped = new Set<string>();
   const unreadable: UnreadableFolder[] = [];
   const orphans: string[] = [];
   const cut = new Set<string>();
+  const unplaced = new Map<string, string>();
 
   for (const n of nodes) {
     if (n.node_id === rootNodeId) continue;
+    // Until it gets a path, at the end of this turn.
+    if (n.sha256) unplaced.set(n.node_id, n.sha256);
     if (n.parent_id && cut.has(n.parent_id)) {
       cut.add(n.node_id);
       orphans.push(n.node_id);
@@ -103,6 +109,7 @@ export const treeFrom = (
     const name = n.name_enc ? decryptName(key, n.name_enc) : n.node_id;
     const path = parentPath ? `${parentPath}/${name}` : name;
     pathOf.set(n.node_id, path);
+    unplaced.delete(n.node_id);
 
     tree.set(path, {
       nodeId: n.node_id,
@@ -117,5 +124,5 @@ export const treeFrom = (
     });
   }
 
-  return { tree, unreadable, orphans };
+  return { tree, unreadable, orphans, unplaced };
 };

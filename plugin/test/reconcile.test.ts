@@ -68,11 +68,14 @@ describe('a node this device already synced, still at this path', () => {
 
   /**
    * The inversion a restore causes (D-100). The server's "change" is a backup going backwards, so the
-   * local copy is the newer one and pulling would overwrite it with an older version of itself.
+   * local copy is the newer one and pulling would overwrite it with an older version of itself. Read off
+   * the state and under the ordinary policy, because the pass after the restore must answer the same.
    */
-  it('pushes instead of pulling when the epoch prefers local', () => {
-    const s = situation({ known: knownNode(), onServer: node({ address: 'addr-old' }), policy: AFTER_RESTORE });
-    assert.equal(decide(s).kind, 'push-edit');
+  it('pushes instead of pulling when the server went back', () => {
+    const known = knownNode({ wentBackTo: 'addr-old' });
+    assert.equal(decide(situation({ known, onServer: node({ address: 'addr-old' }) })).kind, 'push-edit');
+    assert.equal(decide(situation({ known: knownNode({ wentBackTo: null }) })).kind, 'push-new', 'or lost the node');
+    assert.equal(decide(situation({ known, onServer: node() })).kind, 'nothing', 'and owes nothing once it has the content again');
   });
 
   it('pushes an edit when this device changed the file', () => {
