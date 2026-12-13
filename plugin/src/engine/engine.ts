@@ -238,9 +238,21 @@ interface PassContext {
   knownBefore: Set<string>;
   /** Share root → whether `knownBefore` held any of its files: asked once per share, not once per file. */
   sharesKnown: Map<string, boolean>;
+  /** `state` holds something the store does not yet — see `record`. */
+  unrecorded: boolean;
+  /** When this pass last put `state` in the store; 0 while it has not. */
+  recordedAt: number;
   state: VaultState;
   report: SyncReport;
 }
+
+/**
+ * How often a running pass may write down what it has done.
+ *
+ * Not after every file: the state is one document, megabytes of it on a large vault, and a first sync
+ * touches every file there is.
+ */
+export const RECORD_MS = 2_000;
 
 export class SyncEngine {
   constructor(
@@ -477,6 +489,7 @@ export class SyncEngine {
       state, report, rootNodeId, vaultScopeId,
       shareScopes,
       vanished: new Map(), handled: new Set(), queue: [], crossed: [], knownBefore: new Set(Object.keys(state.nodes)), sharesKnown: new Map(),
+      unrecorded: false, recordedAt: 0,
     };
 
     if (epoch === 'reset') {
@@ -485,6 +498,11 @@ export class SyncEngine {
       await this.store.save(ctx.state);
       return ctx.report;
     }
+
+    // Ahead of the first entry this pass may record, never behind it (docs/04): an entry newer than its
+    // cursor would hide from the next pass that the server has gone back past it. Under any other policy
+    // nothing is recorded before the end, and the cursor has the same word to keep until then.
+    if (!ctx.policy.preferLocal) ctx.state.cursor = cursor;
 
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
     // plus a new path holding the same bytes, and the pairing has to be decided BEFORE the
@@ -513,15 +531,20 @@ export class SyncEngine {
     // whole-folder case before the per-file walk, so the children are not moved individually
     // and the empty source folder does not linger on the server.
     await this.moveRenamedFolders(local, here, ctx);
+    await this.record(ctx);
 
     while (ctx.queue.length) {
       const file = ctx.queue.shift()!;
       ctx.handled.add(file.path);
+      const known = ctx.state.nodes[file.path];
       try {
         await this.reconcileLocal(file, ctx);
       } catch (e) {
         ctx.report.errors.push(failure(file.path, e));
       }
+      // Every entry is replaced whole, so a different object is a file this pass did something about.
+      if (ctx.state.nodes[file.path] !== known) ctx.unrecorded = true;
+      await this.record(ctx);
       // After the file, including after a failed one: progress is how far the walk has got, not how
       // much of it went well, and a pass that stalled its counter on the first error would look
       // wedged exactly when somebody is watching to find out whether it is.
@@ -594,6 +617,26 @@ export class SyncEngine {
     // means no node has been written, moved or removed since this cursor — so the tree cannot have
     // changed either, which is what lets the last walk be reused (issue #252, `tree-cache.ts`).
     return { epoch: 'continuous', events: res.events, quiet: res.changes.length === 0 && !res.has_more };
+  }
+
+  /**
+   * Put what the pass has done so far in the store, at most every `RECORD_MS` (docs/04, issue #533).
+   *
+   * **Not while the local copy is preferred.** There a known file that differs from the server's is
+   * pushed over it, so an entry recorded by a pass that never finished would let the next one, still
+   * under that policy, write over what another device has put there since.
+   *
+   * A failure is not the pass's: the save at its end is the one that has to succeed, and it reports.
+   */
+  private async record(ctx: PassContext): Promise<void> {
+    if (ctx.policy.preferLocal || !ctx.unrecorded || Date.now() - ctx.recordedAt < RECORD_MS) return;
+    ctx.unrecorded = false;
+    ctx.recordedAt = Date.now();
+    try {
+      await this.store.save(ctx.state);
+    } catch (e) {
+      console.error('SyncServer: could not record a pass under way', e);
+    }
   }
 
   /**
@@ -911,6 +954,7 @@ export class SyncEngine {
         });
         ctx.tree = remapTree(ctx.tree, move.from, move.to, out.rev);
         ctx.state.nodes = remapState(ctx.state.nodes, move.from, move.to);
+        ctx.unrecorded = true;
         for (const child of move.children) {
           ctx.vanished.delete(child.hash);
           ctx.handled.add(child.to);
@@ -1393,9 +1437,11 @@ export class SyncEngine {
           ...(await this.hintFor(node.path)),
         };
         ctx.report.pulled.push(this.arrival(node, ctx));
+        ctx.unrecorded = true;
       } catch (e) {
         ctx.report.errors.push(failure(node.path, e));
       }
+      await this.record(ctx);
     }
   }
 
