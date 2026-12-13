@@ -691,8 +691,8 @@ lost is uploaded as new.
 
 ### What starts a pass
 
-Three things, and none of them is a timer (issue #238). A timer syncs a vault nobody touched and misses
-the edit made a second after it fired.
+Four things, and none of them is an interval (issue #238). An interval syncs a vault nobody touched and
+misses the edit made a second after it fired.
 
 - **A person**, from the ribbon, the settings tab or the command palette.
 - **The server**, through the change-notification socket below: another device wrote, or a shared folder
@@ -701,6 +701,16 @@ the edit made a second after it fired.
   for its duration — so a burst of edits, a paste of forty files or a folder rename costs one pass. The
   period has to outlast the editor's own write: Obsidian saves a note about two seconds after typing
   stops, and *that save* is the change this counts from.
+- **A failure that ends by itself.** A pass that met one is followed by another a minute later, then after
+  two minutes, four, and so on, six times in a row (issue #532). Such a failure is a server that did not
+  answer, or answered `429`, `502`, `503` or `504` — a backup's refusal window
+  ([08](08-backup-restore.md)) is the everyday case. Nothing else brings that pass: the refused edit has
+  already settled, and a server that refuses writes keeps its connections. The count starts again once a
+  pass meets no such failure, or a person asks for one. It is bounded because an attempt can cost the
+  server: a file sent in parts is sealed afresh each time, so one that never fits the volume window would
+  fill the account's allowance of unfinished uploads. `bootstrap_pending` and `restore_pending` are `503`
+  too and wait for a person, so they start nothing, and neither does any other refusal: waiting does not
+  end it.
 
 **Nothing starts while an operation is already running**, which is what makes the client's own writes
 harmless. A pull writes files, those writes raise the same events, and a pass that could start on them
@@ -780,10 +790,11 @@ that never asks for the passphrase, and says nothing when nothing moved. If an o
 hint waits for it to finish, and one pass answers however many arrived meanwhile. A running sync is not the
 answer by itself: it reads the server's tree once, at its start, and the cursor it saves is that walk's.
 
-**Every accepted connection is a hint too.** A revision is announced once, to whoever is connected, and no
-timer comes round for what was missed. So the moment the server answers `ok` the client runs the same pass:
-after a drop, after a server restart, after the session was unlocked by something other than a sync. The
-server ends every connection with its access token, so a client left open also gets a pass that often.
+**Every accepted connection is a hint too.** A revision is announced once, to whoever is connected, and
+nothing comes round for an announcement that was missed. So the moment the server answers `ok` the client
+runs the same pass: after a drop, after a server restart, after the session was unlocked by something other
+than a sync. The server ends every connection with its access token, so a client left open also gets a pass
+that often.
 
 **A device hears its own writes too**, so a pass that pushed is followed by one more, which has nothing to
 send and ends there. It walks the tree at the new cursor, which the next pass would have had to do.

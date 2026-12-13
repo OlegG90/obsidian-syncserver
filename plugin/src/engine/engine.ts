@@ -48,7 +48,7 @@ import type { TreeCache, WalkedTree } from './tree-cache.js';
 import { remapState, remapTree } from './remap.js';
 import type { ServerNode } from './wire.js';
 import type { VaultWire } from './wire.js';
-import type { Envelope } from '../api/client.js';
+import { isTransient, type Envelope } from '../api/client.js';
 import { openBlob, sealBlob } from '../crypto/blob.js';
 import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
@@ -118,7 +118,8 @@ export interface SyncReport {
    * deliver the key, or pair this device — and nothing more.
    */
   unreadable: UnreadableFolder[];
-  errors: { path: string; message: string }[];
+  /** `transient`: the reason ends by itself, so a later pass may not meet it (docs/04). */
+  errors: { path: string; message: string; transient?: boolean }[];
 }
 
 
@@ -516,7 +517,7 @@ export class SyncEngine {
       try {
         await this.reconcileLocal(file, ctx);
       } catch (e) {
-        ctx.report.errors.push({ path: file.path, message: errorText(e) });
+        ctx.report.errors.push(failure(file.path, e));
       }
       // After the file, including after a failed one: progress is how far the walk has got, not how
       // much of it went well, and a pass that stalled its counter on the first error would look
@@ -922,7 +923,7 @@ export class SyncEngine {
         // let the next pass retry. Left to the walk, the children would fall through to a move
         // each, and whatever that refused came back from the server as a second copy (#402).
         this.holdBack(move, ctx);
-        ctx.report.errors.push({ path: move.from, message: errorText(e) });
+        ctx.report.errors.push(failure(move.from, e));
       }
     }
   }
@@ -994,7 +995,7 @@ export class SyncEngine {
         ctx.byNodeId.delete(folder.nodeId);
         ctx.report.deleted.push({ path });
       } catch (e) {
-        ctx.report.errors.push({ path, message: errorText(e) });
+        ctx.report.errors.push(failure(path, e));
       }
     }
   }
@@ -1012,7 +1013,7 @@ export class SyncEngine {
         ctx.tree.delete(path);
         ctx.byNodeId.delete(folder.nodeId);
       } catch (e) {
-        ctx.report.errors.push({ path, message: errorText(e) });
+        ctx.report.errors.push(failure(path, e));
       }
     }
   }
@@ -1274,7 +1275,7 @@ export class SyncEngine {
       delete ctx.state.nodes[v.path];
       ctx.report.deleted.push({ path: v.path });
     } catch (e) {
-      ctx.report.errors.push({ path: v.path, message: errorText(e) });
+      ctx.report.errors.push(failure(v.path, e));
     }
   }
 
@@ -1349,7 +1350,7 @@ export class SyncEngine {
         // If the winning tree has its own file at this path, it now comes down.
         if (onServer && onServer.isFile) await this.pull([onServer], ctx);
       } catch (e) {
-        ctx.report.errors.push({ path: file.path, message: errorText(e) });
+        ctx.report.errors.push(failure(file.path, e));
       }
     }
 
@@ -1377,7 +1378,7 @@ export class SyncEngine {
         };
         ctx.report.pulled.push(this.arrival(node, ctx));
       } catch (e) {
-        ctx.report.errors.push({ path: node.path, message: errorText(e) });
+        ctx.report.errors.push(failure(node.path, e));
       }
     }
   }
@@ -1441,6 +1442,13 @@ export class SyncEngine {
 }
 
 const depth = (path: string): number => path.split('/').length;
+
+/** A caught failure as the report carries it. */
+const failure = (path: string, e: unknown): SyncReport['errors'][number] => ({
+  path,
+  message: errorText(e),
+  ...(isTransient(e) ? { transient: true } : {}),
+});
 
 /** The scope a node at `path` is named under, read off a tree — the rule itself is `scopes.ts`. */
 const scopeAt = (tree: ReadonlyMap<string, ServerNode>, shareScopes: ReadonlyMap<string, string>, vaultScopeId: string, path: string): string => {

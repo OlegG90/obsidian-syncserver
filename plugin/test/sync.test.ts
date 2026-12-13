@@ -8,8 +8,9 @@
  * never prompts for the passphrase, and unlock → one pass → render runs in that order.
  */
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import { openSyncCoordinator, type SyncCoordinatorDeps } from '../src/sync.js';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import { ApiError } from '../src/api/client.js';
+import { openSyncCoordinator, RETRIES, RETRY_MS, type SyncCoordinatorDeps } from '../src/sync.js';
 import { openGate } from '../src/gate.js';
 import { openShareFlow } from '../src/share-flow.js';
 import type { SyncReport } from '../src/engine/engine.js';
@@ -289,6 +290,140 @@ describe('the sync coordinator', () => {
 
     releaseShare();
     await sharing;
+  });
+});
+
+describe('a pass that met a failure which ends by itself (issue #532)', () => {
+  beforeEach(() => mock.timers.enable({ apis: ['setTimeout'] }));
+  afterEach(() => mock.timers.reset());
+  const settle = () => new Promise<void>((r) => setImmediate(r));
+  const refused = { errors: [{ path: 'a.md', message: '503 backup_in_progress', transient: true }] };
+
+  it('is followed by another until one meets none, saying the failure once', async () => {
+    const answers = [emptyReport(refused), emptyReport(refused), emptyReport({ pushed: [{ path: 'a.md' }] })];
+    let passes = 0;
+    const r = rig({ runPass: async () => answers[passes++] ?? emptyReport() });
+    openSyncCoordinator(r.deps).hint();
+    await settle();
+
+    mock.timers.tick(RETRY_MS - 1);
+    await settle();
+    assert.equal(passes, 1, 'not before the minute is out');
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(passes, 2);
+    mock.timers.tick(RETRY_MS * 2 - 1);
+    await settle();
+    assert.equal(passes, 2, 'the second wait is twice the first');
+    mock.timers.tick(1);
+    await settle();
+    assert.equal(passes, 3);
+    mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 3, 'and it stops once a pass went through');
+    assert.equal(r.notices.filter((n) => n.includes('backup_in_progress')).length, 1);
+  });
+
+  it('is followed by another when the whole pass failed that way', async () => {
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        if (++passes === 1) throw new ApiError(503, 'backup_in_progress', '');
+        return emptyReport();
+      },
+    });
+    await openSyncCoordinator(r.deps).run();
+    mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('is followed by nothing when the failure would only be met again', async () => {
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        if (++passes === 1) return emptyReport({ errors: [{ path: 'a.md', message: '413 frozen' }] });
+        throw new ApiError(413, 'frozen', '');
+      },
+    });
+    const sync = openSyncCoordinator(r.deps);
+    await sync.run();
+    mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 1);
+    await sync.run();
+    mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('gives up after a while, and begins again when a person asks', async () => {
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        passes++;
+        return emptyReport(refused);
+      },
+    });
+    const sync = openSyncCoordinator(r.deps);
+    const wait = async (): Promise<void> => {
+      for (let i = 0; i < RETRIES * 2; i++) {
+        mock.timers.tick(RETRY_MS * 2 ** RETRIES);
+        await settle();
+      }
+    };
+    sync.hint();
+    await settle();
+    await wait();
+    assert.equal(passes, 1 + RETRIES);
+    await sync.run();
+    await wait();
+    assert.equal(passes, 2 * (1 + RETRIES));
+  });
+
+  it('is not used up by passes something else started, as typing through a backup does', async () => {
+    let passes = 0;
+    const r = rig({
+      runPass: async () => {
+        passes++;
+        return emptyReport(refused);
+      },
+    });
+    const sync = openSyncCoordinator(r.deps);
+    for (let i = 0; i < RETRIES * 2; i++) await sync.runIfIdle();
+    mock.timers.tick(RETRY_MS);
+    await settle();
+    assert.equal(passes, RETRIES * 2 + 1);
+  });
+
+  it('gives its place to a pass that starts first', async () => {
+    let passes = 0;
+    const r = rig({ runPass: async () => emptyReport(++passes === 1 ? refused : {}) });
+    const sync = openSyncCoordinator(r.deps);
+    await sync.run();
+    await sync.run();
+    mock.timers.tick(RETRY_MS * 5);
+    await settle();
+    assert.equal(passes, 2);
+  });
+
+  it('starts nothing once the plugin unloads, during the pass or after it', async () => {
+    for (const during of [true, false]) {
+      let passes = 0;
+      const r = rig({
+        runPass: async () => {
+          passes++;
+          if (during) sync.stop();
+          return emptyReport(refused);
+        },
+      });
+      const sync = openSyncCoordinator(r.deps);
+      await sync.run();
+      sync.stop();
+      mock.timers.tick(RETRY_MS * 5);
+      await settle();
+      assert.equal(passes, 1);
+    }
   });
 });
 

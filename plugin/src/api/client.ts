@@ -121,6 +121,19 @@ export class ApiError extends Error {
   }
 }
 
+/** Over a volume limit, or a server (or the proxy before it) that cannot answer at this moment. */
+const TRANSIENT_STATUSES: readonly number[] = [429, 502, 503, 504];
+
+/**
+ * Whether a failure ends by itself, so the same request later may well succeed (docs/04).
+ *
+ * By status, because a proxy's `502` carries none of this server's codes — and then by reason for the
+ * two `503`s that wait for a person to act, which no amount of asking brings nearer.
+ */
+export const isTransient = (e: unknown): boolean =>
+  e instanceof UnreachableError ||
+  (e instanceof ApiError && TRANSIENT_STATUSES.includes(e.status) && !e.is('bootstrap_pending') && !e.is('restore_pending'));
+
 /** Never throws: a body that is not JSON is a refusal without fields, not a second failure. */
 const parseDetails = (body: string): Record<string, unknown> => {
   if (!body) return {};
