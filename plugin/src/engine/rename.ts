@@ -23,6 +23,8 @@ export interface Vanished {
   nodeId: string;
   rev: number;
   address: string;
+  /** As the state has it: the server went back on this file's content (#540). */
+  wentBackTo?: string | null | undefined;
 }
 
 /** Only what the decision reads: a node's identity and whether it is a folder. */

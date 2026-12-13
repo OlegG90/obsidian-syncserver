@@ -54,7 +54,7 @@ import { openBlob, sealBlob } from '../crypto/blob.js';
 import { toHex } from '../crypto/bytes.js';
 import { decryptName, dedupTagFromHash, nameUnder, unwrapContentKey, wrapContentKey } from '../crypto/scope.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { KnownNode, StateStore, VaultState } from './state.js';
+import { unsent, type KnownNode, type StateStore, type VaultState } from './state.js';
 import { contentStep, decide, type LocalMeta, type SyncPolicy } from './reconcile.js';
 import { isSyncable, type VaultAdapter, type VaultFile } from './vault.js';
 import { foldersToAsk, isShareRoot, planFolders, removeVanished, type FolderPlanInput } from './folder-plan.js';
@@ -486,6 +486,8 @@ export class SyncEngine {
       return ctx.report;
     }
 
+    if (ctx.policy.preferLocal) this.noteWhatWentBack(ctx);
+
     // Paths this device had synced and can no longer find. A rename shows up as exactly this
     // plus a new path holding the same bytes, and the pairing has to be decided BEFORE the
     // walk creates a second node for the new one.
@@ -498,7 +500,7 @@ export class SyncEngine {
       if (!inScope(path)) continue;
       if (here.has(path)) continue;
       const list = ctx.vanished.get(known.plainHash) ?? [];
-      list.push({ path, nodeId: known.nodeId, rev: known.rev, address: known.address });
+      list.push({ path, nodeId: known.nodeId, rev: known.rev, address: known.address, wentBackTo: known.wentBackTo });
       ctx.vanished.set(known.plainHash, list);
     }
 
@@ -563,6 +565,24 @@ export class SyncEngine {
     ctx.state.cursor = cursor;
     await this.store.save(ctx.state);
     return ctx.report;
+  }
+
+  /**
+   * Write down which files the server went back on, before anything is done about them (#540).
+   *
+   * Written, and not only acted on: the epoch is heard of once. What this pass fails to send is met by an
+   * ordinary one, which has nothing but the state to tell it that the server's older text, or a node's
+   * absence, is not news. Every entry is asked, those this pass cannot reach included — a share whose key
+   * is missing today is read by some later pass.
+   */
+  private noteWhatWentBack(ctx: PassContext): void {
+    for (const [path, known] of Object.entries(ctx.state.nodes)) {
+      const now = ctx.byNodeId.get(known.nodeId)?.address ?? null;
+      const { nodeId, rev, plainHash, address } = known;
+      // Without a hint, so that the entry is looked at again and the mark goes once it is settled.
+      if (now !== address) ctx.state.nodes[path] = { nodeId, rev, plainHash, address, wentBackTo: now };
+      else delete known.wentBackTo;
+    }
   }
 
   /**
@@ -725,7 +745,7 @@ export class SyncEngine {
 
       case 'refresh-hint':
         // Content identical but the timestamp moved — record it so the next pass skips the read.
-        ctx.state.nodes[file.path] = { ...ctx.state.nodes[file.path]!, ...SyncEngine.hintFrom(m) };
+        ctx.state.nodes[file.path] = { ...ctx.state.nodes[file.path]!, ...SyncEngine.hintFrom(m), wentBackTo: undefined };
         return;
 
       case 'pull':
@@ -1072,7 +1092,9 @@ export class SyncEngine {
     }
 
     delete ctx.state.nodes[source.path];
-    ctx.state.nodes[file.path] = { nodeId: source.nodeId, rev: out.rev, plainHash: m.plainHash, address: source.address, ...SyncEngine.hintFrom(m) };
+    const known: KnownNode = { nodeId: source.nodeId, rev: out.rev, plainHash: m.plainHash, address: source.address, wentBackTo: source.wentBackTo };
+    const owed = source.wentBackTo !== undefined;
+    ctx.state.nodes[file.path] = owed ? known : { ...known, ...SyncEngine.hintFrom(m) };
 
     // The tree follows, so the pull at the end of the pass does not see the old path as a
     // server-only node and fetch a file that has just moved. Only this node's own entries: the
@@ -1091,6 +1113,8 @@ export class SyncEngine {
     });
 
     ctx.report.renamed.push({ from, to: file.path });
+    // The server went back on its text: the name has been sent, and the text still is to be.
+    if (owed) await this.pushEdit(file, m, known, ctx.tree.get(file.path)!, ctx);
   }
 
   /**
@@ -1107,7 +1131,7 @@ export class SyncEngine {
    * same text independently — very common, editing frontmatter back and forth — and calling
    * that a conflict would bury the user in files for nothing.
    */
-  private async pushEdit(file: VaultFile, m: LocalMeta, known: { address: string } | undefined, onServer: ServerNode, ctx: PassContext): Promise<void> {
+  private async pushEdit(file: VaultFile, m: LocalMeta, known: Pick<KnownNode, 'address' | 'wentBackTo'> | undefined, onServer: ServerNode, ctx: PassContext): Promise<void> {
     const plain = await this.vault.read(file.path);
     // The edited content lives under the node's scope — the vault's, or a share's for a
     // node inside a shared folder — so its envelope and tag go to that scope, not a fixed one.
@@ -1118,9 +1142,9 @@ export class SyncEngine {
       sha256: address,
       size: plain.length,
       mtime: new Date(file.mtime).toISOString(),
-      // Under a restore we pin the base to what the (rolled-back) server holds, so our newer
-      // copy lands on top of it instead of bouncing off a base it never had.
-      base_sha256: ctx.policy.preferLocal ? onServer.address : (known?.address ?? onServer.address),
+      // After a restore the base is what the server went back to, so our newer copy lands on top of it
+      // instead of bouncing off a base it never had — and still bounces off what was written since.
+      base_sha256: known?.wentBackTo ?? known?.address ?? onServer.address,
       ...material,
     });
 
@@ -1352,8 +1376,8 @@ export class SyncEngine {
     // The hint is the vault's word on a file this device wrote a moment ago, not `m`, which describes the
     // old path. With an edit in hand there is none: it would match, and the next pass would not read.
     ctx.state.nodes[movedTo.path] = {
-      nodeId: known.nodeId, rev: movedTo.rev, plainHash: known.plainHash, address: known.address,
-      ...(moved.plainHash === known.plainHash ? await this.hintFor(movedTo.path) : {}),
+      nodeId: known.nodeId, rev: movedTo.rev, plainHash: known.plainHash, address: known.address, wentBackTo: known.wentBackTo,
+      ...(unsent(known, moved.plainHash) ? {} : await this.hintFor(movedTo.path)),
     };
     ctx.handled.add(movedTo.path);
     // Its old name is empty here now, so a note the server has put there since may come down.
@@ -1363,7 +1387,7 @@ export class SyncEngine {
     ctx.report.renamed.push({ from: file.path, to: movedTo.path });
 
     // The content is a separate question from the name, and the same one as for a file that stayed put.
-    const step = contentStep(known, moved.plainHash, movedTo.address, ctx.policy);
+    const step = contentStep(known, moved.plainHash, movedTo.address);
     if (step === 'push-edit') {
       await this.pushEdit({ path: movedTo.path, mtime: file.mtime, size: moved.size }, moved, known, movedTo, ctx);
     } else if (step === 'pull') {
@@ -1398,7 +1422,7 @@ export class SyncEngine {
       // The very note that is coming: settled there already, earlier in this pass or in one that did not
       // get to remove the old name. Written over only if nothing has been typed into it since; otherwise
       // that is the note, and the file under the old name is what has to leave.
-      if (known.plainHash === plainHash) return true;
+      if (!unsent(known, plainHash)) return true;
       await this.leave(file.path, target.path, coming, undefined, ctx);
       return false;
     }
@@ -1437,12 +1461,12 @@ export class SyncEngine {
 
   /**
    * Take a file off its path, keeping a conflict copy of `note` unless its text is safe without one: it is
-   * what this device last synchronised — which says nothing of a server that went back — or it is `safe`.
+   * what this device last synchronised and the server has not gone back on, or it is `safe`.
    */
   private async leave(path: string, note: string, known: KnownNode | undefined, safe: string | undefined, ctx: PassContext): Promise<boolean> {
     const bytes = await this.vault.read(path);
     const plainHash = toHex(sha256(bytes));
-    const keep = plainHash !== safe && (ctx.policy.preferLocal || known?.plainHash !== plainHash);
+    const keep = plainHash !== safe && (!known || unsent(known, plainHash));
     const copy = keep ? await this.writeCopy(note, bytes) : undefined;
     await this.vault.delete(path);
     delete ctx.state.nodes[path];

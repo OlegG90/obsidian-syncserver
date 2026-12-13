@@ -1,6 +1,7 @@
 /**
- * Several notes at the root of a vault, kept as a server keeps them: one name each, writes made against a
- * base, and everything still there at the next pass.
+ * Several notes, kept as a server keeps them: one name each, writes made against a
+ * base, and everything still there at the next pass. Every node hangs off the root, a path in a folder being
+ * one long name: the engine reads the same tree from it.
  *
  * `OneFileWire` accepts whatever it is given and forgets it, which is enough for a test of one pass. The
  * tests here are about what one pass leaves for the next, and about two notes wanting one name.
@@ -17,8 +18,11 @@ import { envelopesFor, rootRow, row } from './wire-shapes.js';
 
 interface Node {
   path: string;
-  address: string;
+  /** `null` for a folder. */
+  address: string | null;
   rev: number;
+  /** Listed under a parent the listing does not have: a deleted folder's leftover (#432). */
+  orphaned?: boolean;
 }
 
 export class NotesServer implements VaultWire {
@@ -43,28 +47,33 @@ export class NotesServer implements VaultWire {
     return path;
   }
 
-  /** A note as another device, or a restore, leaves it. */
-  put(id: string, path: string, text: string): void {
+  /** A note as another device, or a restore, leaves it. Answers with its address. */
+  put(id: string, path: string, text: string): string {
     const s = sealBlob(utf8(text));
     this.blobs.set(s.sha256, { bytes: s.bytes, contentKey: s.contentKey });
     this.byTag.set(dedupTag(this.vault.kv, utf8(text)), s.sha256);
     this.nodes.set(id, { path, address: s.sha256, rev: ++this.rev });
+    return s.sha256;
+  }
+
+  folder(id: string, path: string): void {
+    this.nodes.set(id, { path, address: null, rev: ++this.rev });
   }
 
   /** Every note by its name, as another device would read them. */
   notes(): Record<string, string> {
     const read = (n: Node): string => {
-      const b = this.blobs.get(n.address)!;
+      const b = this.blobs.get(n.address!)!;
       return fromUtf8(openBlob(b.contentKey!, b.bytes));
     };
-    return Object.fromEntries([...this.nodes.values()].map((n) => [n.path, read(n)]).sort());
+    return Object.fromEntries([...this.nodes.values()].filter((n) => n.address).map((n) => [n.path, read(n)]).sort());
   }
 
   async listNodes(): Promise<{ nodes: Change[]; snapshot: string }> {
     const rows = [...this.nodes].map(([nodeId, n]) =>
       row({
-        nodeId, parentId: this.vault.rootNodeId, name: n.path, key: this.vault.kv, scopeId: this.vault.scopeId, rev: n.rev,
-        content: { sha256: n.address, size: this.blobs.get(n.address)!.bytes.length },
+        nodeId, parentId: n.orphaned ? 'a deleted folder' : this.vault.rootNodeId, name: n.path, key: this.vault.kv, scopeId: this.vault.scopeId, rev: n.rev,
+        ...(n.address ? { content: { sha256: n.address, size: this.blobs.get(n.address)!.bytes.length } } : {}),
       }));
     return { nodes: [rootRow(this.vault.rootNodeId), ...rows], snapshot: 'cursor' };
   }
@@ -108,7 +117,8 @@ export class NotesServer implements VaultWire {
   };
 
   createNode: VaultWire['createNode'] = async (_v, body) => {
-    const path = this.claim(decryptName(this.vault.kv, body.name_enc));
+    const parent = this.nodes.get(body.parent_id);
+    const path = this.claim((parent ? `${parent.path}/` : '') + decryptName(this.vault.kv, body.name_enc));
     this.maybeRefuse(path);
     this.keep(body);
     const id = `new-${++this.rev}`;
@@ -117,8 +127,13 @@ export class NotesServer implements VaultWire {
   };
 
   moveNode: VaultWire['moveNode'] = async (_v, nodeId, _rev, body) => {
+    this.maybeRefuse(nodeId);
     const n = this.nodes.get(nodeId)!;
+    const from = n.path;
     n.path = this.claim(decryptName(this.vault.kv, body.name_enc), nodeId);
+    for (const child of this.nodes.values()) {
+      if (child.path.startsWith(`${from}/`)) child.path = n.path + child.path.slice(from.length);
+    }
     n.rev = ++this.rev;
     return { rev: n.rev };
   };

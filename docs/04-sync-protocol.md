@@ -691,6 +691,14 @@ saw — and a node missing from the walked tree under a continuous epoch deletes
 `restore` epoch the same absence is a rescue, not a wipe: nothing is deleted locally and what the server
 lost is uploaded as new.
 
+**What the server went back on is written into the state** (#540). Under an epoch that prefers the local
+copy, every file the state knows whose node now holds other content, or is not in the tree, is marked with
+what the server went back to, before anything is sent. The epoch is heard of by one pass only, so a file that
+pass fails to send, or cannot reach, must not depend on it: a marked file is this device's edit of what the
+server holds, whichever pass meets it. It is sent with that as its base, so an edit another device made in
+between is a conflict rather than something to write over; and a marked file whose node is gone is uploaded
+again, not deleted.
+
 ### What starts a pass
 
 Three things, and none of them is a timer (issue #238). A timer syncs a vault nobody touched and misses

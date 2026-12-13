@@ -40,9 +40,9 @@ const world = (notes: Record<string, Note>, reversed: boolean, options: { foldCa
     vault.seed(path, n.local ?? n.synced!);
     if (n.synced === undefined) continue;
     const id = `node-${path}`;
-    server.put(id, path, n.synced);
+    const address = server.put(id, path, n.synced);
     const at = server.nodes.get(id)!;
-    store.state.nodes[path] = { nodeId: id, rev: at.rev, plainHash: toHex(sha256(utf8(n.synced))), address: at.address };
+    store.state.nodes[path] = { nodeId: id, rev: at.rev, plainHash: toHex(sha256(utf8(n.synced))), address };
     if (n.movedTo === undefined) server.nodes.delete(id);
     else Object.assign(at, { path: n.movedTo, rev: at.rev + 10 });
   }
