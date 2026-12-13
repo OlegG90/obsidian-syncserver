@@ -132,10 +132,10 @@ const LOCK_WAIT_MS = 60_000;
  * row and its record are written: the next backup, and the collector, begin after this one is done.
  *
  * It closes in a `finally` around the legs: a run that failed between them must not leave the server
- * refusing writes — that is a backup taking the whole installation down with it. The row is written in `try` and `catch` instead, because
- * `finally` cannot tell `ok` from `failed` and that is exactly what has to be told apart. A
- * `running` row that outlives its process is not settled here at all: `settleInterruptedRuns`
- * clears it at the next boot, since a dead process runs no `finally`.
+ * refusing writes — that is a backup taking the whole installation down with it. The row is written in
+ * `try` and `catch` instead, because `finally` cannot tell `ok` from `failed` and that is exactly what
+ * has to be told apart. A `running` row that outlives its process is not settled here at all:
+ * `settleInterruptedRuns` clears it at the next boot, since a dead process runs no `finally`.
  */
 export const runBackup = async (
   db: Db,

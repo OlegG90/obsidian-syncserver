@@ -243,6 +243,9 @@ export const registerAdminRoutes = (
     },
   );
 
+  /** What acts on a copy already taken waits for the run in progress to be written down (docs/08). */
+  const onCopies = { ...admin, config: { worksOnCopies: true } };
+
   // The backup surface. Trigger is a POST because it starts work; list and verify are GETs
   // because they only look — a poll that moved the state would make watching a backup
   // indistinguishable from driving one.
@@ -368,7 +371,7 @@ export const registerAdminRoutes = (
    * from a restored dump or another host would otherwise become a recursive delete of
    * whatever that path names here.
    */
-  app.delete<{ Params: { id: string } }>('/admin/backups/:id', { ...admin, config: { worksOnCopies: true } }, async (req, reply) => {
+  app.delete<{ Params: { id: string } }>('/admin/backups/:id', onCopies, async (req, reply) => {
     const refused = await removeBackupCopy(db, backup.destination, req.params.id);
     if (refused === 'not_found') return refuseWith(reply, 404, 'not_found');
     if (refused === 'already_gone') return reply.code(204).send();
@@ -380,7 +383,7 @@ export const registerAdminRoutes = (
     return reply.code(204).send();
   });
 
-  app.post<{ Params: { id: string } }>('/admin/backups/:id/verify', { ...admin, config: { worksOnCopies: true } }, async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/backups/:id/verify', onCopies, async (req, reply) => {
     const run = await db.one<{ destination: string }>(
       `SELECT destination FROM backup_runs WHERE id = $1`, [req.params.id]);
     if (!run?.destination) return refuseWith(reply, 404, 'not_found');
@@ -406,7 +409,7 @@ export const registerAdminRoutes = (
    *
    * Recorded before the server goes, because after it goes there is nobody to record it.
    */
-  app.post<{ Params: { id: string } }>('/admin/backups/:id/restore', { ...admin, config: { worksOnCopies: true } }, async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/backups/:id/restore', onCopies, async (req, reply) => {
     const run = await db.one<{ destination: string | null; status: string }>(
       `SELECT destination, status::text AS status FROM backup_runs WHERE id = $1`, [req.params.id]);
     if (!run) return refuseWith(reply, 404, 'not_found');
