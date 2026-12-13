@@ -33,7 +33,8 @@ import {
   storage,
   renameAccountDevice,
 } from './service.js';
-import { backupInProgress, listBackups, runBackup, verifyBackup, type Legs } from '../backup.js';
+import { backupUnderway } from '../interlock.js';
+import { listBackups, runBackup, verifyBackup, type Legs } from '../backup.js';
 import { insideDestination } from '../backup-remove.js';
 import { record } from './audit.js';
 import { writeRestoreRequest } from '../restore-request.js';
@@ -242,6 +243,9 @@ export const registerAdminRoutes = (
     },
   );
 
+  /** What acts on a copy already taken waits for the run in progress to be written down (docs/08). */
+  const onCopies = { ...admin, config: { worksOnCopies: true } };
+
   // The backup surface. Trigger is a POST because it starts work; list and verify are GETs
   // because they only look — a poll that moved the state would make watching a backup
   // indistinguishable from driving one.
@@ -249,7 +253,7 @@ export const registerAdminRoutes = (
     // Asked here rather than left to the collector lock: `runBackup` would wait that lock out
     // before calling itself skipped, so a second press would hang for the wait and then be told
     // what was already true when it arrived.
-    if (backupInProgress()) {
+    if (backupUnderway()) {
       return refuseWith(reply, 409, 'backup_in_progress', 'A backup is already being written; it shows in the list.');
     }
     const runDir = backupRunDir(new Date());
@@ -367,7 +371,7 @@ export const registerAdminRoutes = (
    * from a restored dump or another host would otherwise become a recursive delete of
    * whatever that path names here.
    */
-  app.delete<{ Params: { id: string } }>('/admin/backups/:id', admin, async (req, reply) => {
+  app.delete<{ Params: { id: string } }>('/admin/backups/:id', onCopies, async (req, reply) => {
     const refused = await removeBackupCopy(db, backup.destination, req.params.id);
     if (refused === 'not_found') return refuseWith(reply, 404, 'not_found');
     if (refused === 'already_gone') return reply.code(204).send();
@@ -379,7 +383,7 @@ export const registerAdminRoutes = (
     return reply.code(204).send();
   });
 
-  app.post<{ Params: { id: string } }>('/admin/backups/:id/verify', admin, async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/backups/:id/verify', onCopies, async (req, reply) => {
     const run = await db.one<{ destination: string }>(
       `SELECT destination FROM backup_runs WHERE id = $1`, [req.params.id]);
     if (!run?.destination) return refuseWith(reply, 404, 'not_found');
@@ -405,7 +409,7 @@ export const registerAdminRoutes = (
    *
    * Recorded before the server goes, because after it goes there is nobody to record it.
    */
-  app.post<{ Params: { id: string } }>('/admin/backups/:id/restore', admin, async (req, reply) => {
+  app.post<{ Params: { id: string } }>('/admin/backups/:id/restore', onCopies, async (req, reply) => {
     const run = await db.one<{ destination: string | null; status: string }>(
       `SELECT destination, status::text AS status FROM backup_runs WHERE id = $1`, [req.params.id]);
     if (!run) return refuseWith(reply, 404, 'not_found');

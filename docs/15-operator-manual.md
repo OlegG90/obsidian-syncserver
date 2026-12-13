@@ -333,8 +333,8 @@ Upgrading by this route is the same two commands with the new archive.
    in flight go on and commit; this is not a freeze;
 2. dumps the database;
 3. copies the blobs;
-4. verifies the copy it just wrote;
-5. closes the window and settles the row.
+4. closes the window and settles the row: from here the server accepts writes;
+5. verifies the copy it just wrote.
 
 Steps 2 and 3 are in that order and are not interchangeable ([08](08-backup-restore.md), D-114). A window
 that only refuses *new* writes leaves the running ones, so blobs-first would produce a copy that restores

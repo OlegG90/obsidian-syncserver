@@ -239,9 +239,9 @@ passed before the confirmation is not owed, so whoever confirmed has until the n
 1. open the window: new writes are refused, record `window_opened_at`;
 2. `pg_dump`;
 3. snapshot the blob store;
-4. close the window, record `window_closed_at` — in a `finally`, or a failed run leaves the server
-   refusing writes for ever;
-5. settle the row: status, each leg's size, and the blob count;
+4. close the window — in a `finally`, or a failed run leaves the server refusing writes for ever;
+5. settle the row — `window_closed_at`, status, size, and the blob count — and write it into the copy
+   (D-145);
 6. **then**, with the window shut, walk the copy and record what the walk found.
 
 **On a schedule** (D-141) the steps are the same; what differs is who starts them, and what happens when
@@ -270,6 +270,13 @@ Steps 2 and 3 are **not** interchangeable, for the reason above (D-114): a windo
 writes leaves the ones already running, and blobs-first is what turns one of those into a file that
 restores and cannot be opened. Steps 1 and 4 are not optional, and a run that records neither is not a
 usable copy no matter what its status column says.
+
+**Step 5 is after step 4 on purpose** (issue #536): a row that says `ok` or `failed` means **the server
+accepts writes again**, because that row is what anybody waiting for a backup reads. The collector's lock is
+let go only after step 5, so neither a collector pass nor another backup starts before this run is written
+down. What acts on copies waits for the same moment: asking for a restore, verifying a copy and removing one
+are answered once step 5 is done. A restore stops the server, and one stopped in between would leave a good
+copy whose `run.json` says it was interrupted.
 
 **Step 6 is after step 4 on purpose** (#225). It used to sit between 3 and 4, which put a walk over every
 blob address in the copy inside the interval where the server turns writes away — and the window buys it

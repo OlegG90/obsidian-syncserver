@@ -17,6 +17,7 @@ import { after, before, describe, it } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { connect, type Db } from '../src/db.js';
 import { backupInProgress, listBackups, runBackup, settleInterruptedRuns, verifyBackup, type Legs } from '../src/backup.js';
+import { holdForCollector } from '../src/interlock.js';
 import { assertPgDumpMatches, backupLegs, pgMajor } from '../src/backup-legs.js';
 
 let db: Db;
@@ -174,6 +175,66 @@ describe('the window a backup takes', () => {
     assert.match(row!.error, /version mismatch/, 'and says what broke, not that something did');
     assert.ok(row!.closed, 'a failed run still records the window closing');
   });
+
+  // Whoever reads `ok` may write at once, and the live suite does (issue #536). The row used to be settled
+  // with the window still open, so for as long as the record took to write the list said the copy was done
+  // while every write was refused.
+  //
+  // Looked at after every statement the run makes, because the gap is only visible from inside it: by the
+  // time `runBackup` returns the window is shut either way.
+  for (const { status, copyBlobs } of [
+    { status: 'ok', copyBlobs: async () => ({ bytes: 1, count: 0 }) },
+    {
+      status: 'failed',
+      copyBlobs: async () => {
+        throw new Error('no space left on device');
+      },
+    },
+  ]) {
+    it(`accepts writes by the time the row says ${status}, and keeps the collector out until the run is written down`, async () => {
+      const seen: { status: string; refusing: boolean; collectorKeptOut: boolean }[] = [];
+      const look = async (): Promise<void> => {
+        const refusing = backupInProgress();
+        const row = await db.one<{ status: string }>(
+          `SELECT status::text AS status FROM backup_runs ORDER BY id DESC LIMIT 1`,
+        );
+        const collectorKeptOut = await db.session(async (c) => {
+          const release = await holdForCollector(c);
+          await release?.();
+          return release === undefined;
+        });
+        seen.push({ status: row!.status, refusing, collectorKeptOut });
+      };
+      const watched: Db = {
+        ...db,
+        query: async (sql, params) => {
+          const rows = await db.query<never>(sql, params);
+          await look();
+          return rows;
+        },
+        one: async (sql, params) => {
+          const row = await db.one<never>(sql, params);
+          await look();
+          return row;
+        },
+      };
+
+      const out = await runBackup(
+        watched,
+        { assertReady: async () => {}, dumpDatabase: async () => ({ bytes: 1 }), copyBlobs },
+        '/backups/settled',
+        { log: () => {}, warn: () => {} },
+      );
+      assert.equal(out.status, status);
+
+      const running = seen.filter((s) => s.status === 'running');
+      const settled = seen.filter((s) => s.status === status);
+      assert.ok(running.length > 0 && running.every((s) => s.refusing), 'writes are refused while the legs run');
+      assert.ok(settled.length > 0, 'the settled row was looked at before the run let go');
+      assert.deepEqual(settled.filter((s) => s.refusing), [], 'a settled row means writes are accepted');
+      assert.ok(seen.every((s) => s.collectorKeptOut), 'and the lock is held until the record is written');
+    });
+  }
 
   it('runs one at a time, sharing the collector’s lock', async () => {
     // A backup and a garbage collection must never overlap: one removes blobs the other is
