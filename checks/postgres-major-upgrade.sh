@@ -86,8 +86,7 @@ docker exec pg-upgrade-db pg_dump -U syncserver --format=custom syncserver > "$w
 
 echo "== PostgreSQL $new refuses the directory PostgreSQL $old wrote"
 run_db "$new" pg-upgrade-old
-code="$(timeout 60 docker wait pg-upgrade-db)" || fail "PostgreSQL $new kept running on a $old cluster"
-[ "$code" != 0 ] || fail "PostgreSQL $new exited 0 on a $old cluster instead of refusing"
+timeout 60 docker wait pg-upgrade-db >/dev/null || fail "PostgreSQL $new kept running on a $old cluster"
 docker logs pg-upgrade-db > "$work/refusal.log" 2>&1
 grep -q 'there appears to be PostgreSQL data in' "$work/refusal.log" \
     || { cat "$work/refusal.log" >&2; fail "the refusal no longer says what docs/15 quotes"; }

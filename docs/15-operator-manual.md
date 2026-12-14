@@ -331,9 +331,9 @@ docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB
 docker compose exec -T db sh -c 'vacuumdb -U "$POSTGRES_USER" -d "$POSTGRES_DB" --analyze-only'
 ```
 
-If `accepting connections` never appears, read `docker compose logs db`: *there appears to be PostgreSQL
-data in* means `DB_DIR` still names the old directory. A silent `pg_restore` is a good one. It restores
-everything or nothing, so after an error the database is still empty: fix the cause and run it again.
+If `accepting connections` never appears, check that `DB_DIR` names the new directory. A silent
+`pg_restore` is a good one. It restores everything or nothing, so after an error the database is still
+empty: fix the cause and run it again.
 
 **5. Start the server.**
 

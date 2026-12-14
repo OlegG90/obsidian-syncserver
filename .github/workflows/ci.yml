@@ -128,8 +128,8 @@ jobs:
       - name: the image starts, reaches a database, and applies its own schema
         run: |
           set -euo pipefail
-          docker run --rm --network host -e PGPASSWORD=postgres postgres:19-alpine \
-            psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE syncserver'
+          docker run --rm --network host -e PGPASSWORD=postgres --entrypoint psql syncserver:ci \
+            -h 127.0.0.1 -U postgres -c 'CREATE DATABASE syncserver'
 
           # BARE, and that is the assertion. Nothing but a database and a secret — no paths,
           # no mounts — because an image whose own defaults cannot work in it is not
