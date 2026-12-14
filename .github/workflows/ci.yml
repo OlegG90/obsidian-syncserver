@@ -80,14 +80,14 @@ jobs:
   # The runtime image is BUILT here, and the reason is `pg_dump`. The static check next door
   # only proves two numbers agree in two files; whether the pinned package actually exists in
   # the pinned Alpine release is a fact only a build knows, and learning it at `v*` tag time —
-  # or on the NAS — is learning it too late. `postgresql18-client` is in Alpine 3.23 and not in
-  # 3.22, which is exactly the kind of thing that moves.
+  # or on the NAS — is learning it too late. `postgresql19-client` is in Alpine 3.25 and not in
+  # 3.24, which is exactly the kind of thing that moves.
   image:
     name: the runtime image — its pg_dump, and that it runs
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']
@@ -128,7 +128,7 @@ jobs:
       - name: the image starts, reaches a database, and applies its own schema
         run: |
           set -euo pipefail
-          docker run --rm --network host -e PGPASSWORD=postgres postgres:18-alpine \
+          docker run --rm --network host -e PGPASSWORD=postgres postgres:19-alpine \
             psql -h 127.0.0.1 -U postgres -c 'CREATE DATABASE syncserver'
 
           # BARE, and that is the assertion. Nothing but a database and a secret — no paths,
@@ -158,12 +158,16 @@ jobs:
 
           docker rm -f syncserver-ci
 
+      # An operator walks this once, on the only copy that matters, so it is walked here first.
+      - name: a database of the previous PostgreSQL major comes across as docs/15 says
+        run: bash checks/postgres-major-upgrade.sh syncserver:ci
+
   server:
     name: server + schema
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']
@@ -186,7 +190,7 @@ jobs:
       #
       # **From PGDG, pinned to the major the service runs**, and that is not tidiness: `pg_dump`
       # refuses a server newer than itself (docs/10), and Ubuntu's own `postgresql-client` is
-      # several majors behind the `postgres:18` above. With the distribution package the
+      # several majors behind the `postgres:19` above. With the distribution package the
       # tests that take a real dump SKIPPED, and the job went green without running the thing it
       # was added to prove.
       - uses: ./.github/actions/postgres-client
@@ -202,7 +206,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: postgres:19
         env:
           POSTGRES_PASSWORD: postgres
         ports: ['5432:5432']

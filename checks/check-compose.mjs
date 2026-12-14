@@ -134,12 +134,19 @@ check(/image: syncserver:dev/.test(dev), 'docker-compose.dev.yml must name the s
  */
 const dbMajor = /image:\s*postgres:(\d+)/.exec(text)?.[1];
 const clientMajor = /apk add [^\n]*postgresql(\d+)-client/.exec(readFileSync('Dockerfile', 'utf8'))?.[1];
-check(dbMajor !== undefined, 'docker-compose.yml must pin a postgres major, e.g. postgres:18-alpine');
+check(dbMajor !== undefined, 'docker-compose.yml must pin a postgres major, e.g. postgres:19-alpine');
 check(clientMajor !== undefined, 'the Dockerfile runtime stage must install a pinned postgresqlNN-client');
 check(
   dbMajor === undefined || clientMajor === undefined || dbMajor === clientMajor,
   `pg_dump major ${clientMajor} in the Dockerfile does not match postgres:${dbMajor} in ${file} — ` +
     'a backup on this deployment would fail the moment it was asked',
+);
+
+// The suites prove something about the major they run on, and nothing about the one that ships.
+const ciMajors = [...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(/image:\s*postgres:(\d+)/g)].map((m) => m[1]);
+check(
+  ciMajors.length > 0 && ciMajors.every((major) => major === dbMajor),
+  `ci.yml runs its suites on postgres ${ciMajors.join(', ')} while ${file} deploys ${dbMajor} — they must be the same major`,
 );
 
 if (problems.length > 0) {

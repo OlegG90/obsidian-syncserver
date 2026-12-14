@@ -9,7 +9,7 @@
 # Building where it runs needs no flag, which is why the deployment copies source rather
 # than an image.
 
-FROM node:26-alpine3.23 AS build
+FROM node:26-alpine3.25 AS build
 WORKDIR /app
 
 # Manifests first, so a change to source does not re-resolve the dependency tree.
@@ -38,7 +38,7 @@ RUN npm run build -w @syncserver/console
 # The runtime tree is installed separately rather than pruned out of the build one: a
 # prune leaves whatever the build happened not to touch, an install brings exactly what
 # the manifests declare.
-FROM node:26-alpine3.23 AS deps
+FROM node:26-alpine3.25 AS deps
 WORKDIR /app
 # **Without the plugin**, which is the whole of what this stage installs for nobody (#324).
 # The server's cryptography is `@noble/hashes`; the plugin also declares `@noble/ciphers` and
@@ -57,7 +57,7 @@ RUN npm ci --omit=dev
 RUN mkdir -p server/node_modules shared/node_modules
 
 # Every stage is pinned to an Alpine RELEASE, and this one has the sharpest reason: the package
-# below. `postgresql18-client` exists in Alpine 3.23 and does not exist in 3.22, so a floating
+# below. `postgresql19-client` exists in Alpine 3.25 and does not exist in 3.24, so a floating
 # `node:26-alpine` builds today and stops building — or, worse, starts resolving a different
 # major — on whichever Tuesday the tag moves.
 #
@@ -65,7 +65,7 @@ RUN mkdir -p server/node_modules shared/node_modules
 # are pinned now for a duller reason (#324): a floating base means the compiler can change under
 # a rebuild of an unchanged commit, and a release that cannot be rebuilt into the same bytes is
 # a release nobody can check.
-FROM node:26-alpine3.23 AS runtime
+FROM node:26-alpine3.25 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
@@ -73,13 +73,13 @@ ENV NODE_ENV=production
 # MAJOR VERSION MUST MATCH the server it dumps: pg_dump refuses a newer server outright, and
 # an older one produces a dump that restores into something subtly different.
 #
-# Pinned to the major, deliberately, and it is the same 18 the compose file runs
-# (`postgres:18-alpine`). Two numbers that must agree, in two files — so `assertPgDumpMatches`
+# Pinned to the major, deliberately, and it is the same 19 the compose file runs
+# (`postgres:19-alpine`). Two numbers that must agree, in two files — so `assertPgDumpMatches`
 # checks them at startup rather than trusting this line, and the image build in CI asserts the
-# binary is here and is 18. An unpinned `postgresql-client` would follow the base image's
+# binary is here and is 19. An unpinned `postgresql-client` would follow the base image's
 # repository to whatever major it carries next, which is exactly the drift the check exists to
 # catch, discovered on a rebuild nobody connected to it.
-RUN apk add --no-cache postgresql18-client
+RUN apk add --no-cache postgresql19-client
 
 # A non-root default that suits a NAS, where services usually share one unprivileged uid
 # and a common group: the blob volume must not end up owned by a user nobody else can write
