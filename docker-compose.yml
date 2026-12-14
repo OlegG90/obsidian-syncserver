@@ -16,7 +16,7 @@ name: syncserver
 
 services:
   db:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     container_name: syncserver-db
     restart: unless-stopped
     # A home server shares its memory with everything else on it, so each service declares a

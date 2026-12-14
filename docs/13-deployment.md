@@ -340,9 +340,18 @@ cannot be rolled back to.
 
 **The base images move by hand, never by an update bot.** Each is pinned to a major, so the only
 update a bot could propose is the next one, and that is a migration rather than a bump: a new
-PostgreSQL major will not start on the existing cluster without `pg_upgrade`, and the `pg_dump` in
-the runtime image is pinned to agree with it (the Dockerfile says why). Dependabot therefore
-watches npm and the workflow actions only (`.github/dependabot.yml`).
+PostgreSQL major will not start on the existing cluster, and the `pg_dump` in the runtime image is
+pinned to agree with it (the Dockerfile says why). Dependabot therefore watches npm and the workflow
+actions only (`.github/dependabot.yml`).
+
+**A new PostgreSQL major is crossed by dump and restore, into an empty `DB_DIR`**
+([15](15-operator-manual.md#when-a-release-moves-to-a-new-postgresql)). `pg_upgrade` needs the
+binaries of both majors in one container, which the official image does not carry, and the images
+that do are built on Debian: an Alpine cluster opened there meets a different C library with
+different collation, and text indexes go wrong without an error. A dump carries no such assumption,
+costs seconds at this size, and leaves the old directory untouched as the way back. So the image, the
+compose file and CI move together in one release, whose notes say it is not a straight pull, and
+`checks/postgres-major-upgrade.sh` proves in CI that a database of the previous major survives them.
 
 ### The plugin, which is installed with BRAT
 

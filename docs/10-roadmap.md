@@ -349,8 +349,8 @@ found incomplete, and a check that stopped for ever after one failed run.
 - [x] **In-process**, because the advisory lock the window needs is already this process's — the collector
       takes it and skips a pass while it is held, which is half of the machinery. `pg_dump` therefore
       lives in the runtime image, and its **major version must match the server's** or the first real
-      backup fails on a production database: pinned explicitly (`postgresql18-client`, against the
-      `postgres:18-alpine` compose runs; `check-compose.mjs` compares the two and CI builds the image
+      backup fails on a production database: pinned explicitly (`postgresql19-client`, against the
+      `postgres:19-alpine` compose runs; `check-compose.mjs` compares the two and CI builds the image
       and asks the binary), and checked **before the window opens** rather than discovered.
       That last word changed in the doing. The check first landed on the first line of `dumpDatabase`,
       which reads as "before the work" and is not — the lock was held, the row inserted and writes
@@ -618,5 +618,5 @@ code, not to reading.
 
 | Artefact | State |
 |---|---|
-| `server/db/schema.sql` | applies cleanly on PostgreSQL 18.4 |
+| `server/db/schema.sql` | applies cleanly on PostgreSQL 19.0 |
 | `server/db/tests.sql` | mostly negative tests; run ends in `ROLLBACK` |

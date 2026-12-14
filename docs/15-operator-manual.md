@@ -256,7 +256,8 @@ docker image prune                    # optional
 ```
 
 Nothing else moves: the database, the blobs, the backups and the state file are all outside the
-containers. Users need nothing — BRAT offers them the matching plugin release.
+containers. Users need nothing — BRAT offers them the matching plugin release. The one exception is a
+release that [moves to a new PostgreSQL](#when-a-release-moves-to-a-new-postgresql).
 
 **Read the release notes first.** They name anything that is not a straight pull, and this project's
 version number carries the compatibility promise in the **minor** while the major is `0` (D-111): `0.5.2`
@@ -286,6 +287,86 @@ and `/health` reports the migration the database is at as `"schema"`.
 it is level with 0.7.10. It checks that the functions and triggers are there and names any that are not;
 it cannot check their bodies, so if you skipped the database step in the 0.7.9 release notes, apply it
 first.
+
+### When a release moves to a new PostgreSQL
+
+Releases up to 0.9.8 run PostgreSQL 18 and later ones run PostgreSQL 19. Crossing that line is **not a
+pull**: PostgreSQL does not open a directory written by another major, so the database is dumped by the
+old one and restored into a new, empty directory. It takes a few minutes, the server is down for them,
+and the old directory stays untouched as the way back. Blobs, backups and `STATE_DIR` do not move.
+
+**1. Take a backup from the console** and wait for `verified`. The steps below do not use it; it is there
+in case one of them goes wrong.
+
+**2. Stop the server, then dump** — with the **old** `docker-compose.yml` still in place. In this order,
+or a write that lands after the dump is lost:
+
+```bash
+docker compose stop server
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > move.dump &&
+  docker compose exec -T db pg_restore -f /dev/null < move.dump &&
+  echo "the dump reads to the end" && docker compose down
+```
+
+Do not go on without that line.
+
+**3. Change both files.** Take `docker-compose.yml` from the new release (keep the old one as
+`docker-compose.old.yml`), and in `.env` change two lines — the version, and the database directory, to a
+**new empty one** made with `mkdir`. If a name appears twice in the file, the **last** line is the one
+that counts:
+
+```bash
+SERVER_IMAGE=ghcr.io/olegg90/syncserver:<the new version>
+DB_DIR=/srv/syncserver/db19
+```
+
+**4. Start the database alone, and restore into it.** Alone, because a server that meets an empty database
+creates its schema there, and the restore then fails on tables that already exist:
+
+```bash
+docker compose pull
+docker compose up -d db
+for i in $(seq 60); do docker compose exec -T db pg_isready -h 127.0.0.1 && break; sleep 1; done
+docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction' < move.dump
+docker compose exec -T db sh -c 'vacuumdb -U "$POSTGRES_USER" -d "$POSTGRES_DB" --analyze-only'
+```
+
+If `accepting connections` never appears, check that `DB_DIR` names the new directory. A silent
+`pg_restore` is a good one. It restores everything or nothing, so after an error the database is still
+empty: fix the cause and run it again.
+
+**5. Start the server.**
+
+```bash
+docker compose up -d
+curl -s localhost:8087/health
+```
+
+`"bootstrap_pending":false` is the line that matters: `true` means the server is on an empty database, so
+stop it and go back to step 4 with another empty directory. Nothing asks you to confirm a restore and no
+device resyncs, because nothing went back in time.
+
+Take a backup from the console once it is up. Keep the old directory until you are satisfied, then remove
+it and `move.dump` — which holds the whole database, so do not leave it lying about.
+
+**Going back** is the old compose file, the old `SERVER_IMAGE` and the old `DB_DIR`. Before any device has
+synced with the new one, that is all. After that it returns the server to an earlier moment, so write a
+number above the current one into `restore.epoch` in `STATE_DIR` first, for the reason under
+[Restoring](#by-hand-instead). It also stops being whole after a week: the collector then removes blobs
+the new database no longer needs, and the old one may still reference them.
+
+**If you changed the files before reading this**, nothing is lost, and there are two ways it shows. With
+both files new, the database will not start: it refused the old directory. With only `SERVER_IMAGE` new,
+the server runs but takes no backups, and its log says `backup disabled`, because its `pg_dump` no longer
+matches the database. Either way put the old `docker-compose.yml` back, **leave `SERVER_IMAGE` as it is** —
+the new server may already have migrated the database, and the old one would then refuse it — run
+`docker compose up -d db`, and go on from step 2.
+
+**Installing from an archive** is the same, with these differences: `.env` is beside the checkout, the
+`docker compose` commands run inside it, and in step 3 the new compose file comes from extracting the new
+archive, followed by `ln -s ../.env .env` in it, so that compose finds the settings. Keep `move.dump`
+outside the checkout, which extracting replaces, and keep the old archive: it is where the old compose file
+is. Run `deploy-dev-host.sh` only as step 5.
 
 ---
 
@@ -320,7 +401,8 @@ Two things it does that are worth knowing before you need them:
   an edited script: `. deploy/myhost.env && checkout/tools/deploy-dev-host.sh`. `PUBLISH_PORT` is the
   one almost every host sets.
 
-Upgrading by this route is the same two commands with the new archive.
+Upgrading by this route is the same two commands with the new archive, except when a release
+[moves to a new PostgreSQL](#when-a-release-moves-to-a-new-postgresql).
 
 ---
 
@@ -476,6 +558,7 @@ And the ones that are faults, with what each looks like:
 | the server starts, and the first upload fails with `EACCES` | the blob directory is not writable by `RUN_AS` |
 | the server does not start at all, on `EACCES` | the state directory is not writable. The restore guard writes there before it listens |
 | the database comes up empty and the server fails on missing tables | a compose file from before 0.5.5 with a 0.5.5+ image: the old one expected a schema file mounted, the new one applies its own. Take both from the same release |
+| the database restarts in a loop after an upgrade, saying *there appears to be PostgreSQL data in* `/var/lib/postgresql/18/docker` | the release moved to a new PostgreSQL and `DB_DIR` holds the old one's. Nothing is lost — see [above](#when-a-release-moves-to-a-new-postgresql) |
 | `password authentication failed` after an upgrade | `.env` and the database disagree. The database keeps the password it was created with |
 
 The server's own log is the surface on an unattended box. `docker compose logs -f server` is where the
