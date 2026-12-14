@@ -256,7 +256,8 @@ docker image prune                    # optional
 ```
 
 Nothing else moves: the database, the blobs, the backups and the state file are all outside the
-containers. Users need nothing — BRAT offers them the matching plugin release.
+containers. Users need nothing — BRAT offers them the matching plugin release. The one exception is a
+release that [moves to a new PostgreSQL](#when-a-release-moves-to-a-new-postgresql).
 
 **Read the release notes first.** They name anything that is not a straight pull, and this project's
 version number carries the compatibility promise in the **minor** while the major is `0` (D-111): `0.5.2`
@@ -303,15 +304,16 @@ or a write that lands after the dump is lost:
 ```bash
 docker compose stop server
 docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > move.dump &&
-  docker compose exec -T db pg_restore --list < move.dump | tail -3      # lists entries: it reads
-docker compose down
+  docker compose exec -T db pg_restore -f /dev/null < move.dump &&
+  echo "the dump reads to the end" && docker compose down
 ```
 
-Do not go on if that printed an error instead of entries.
+Do not go on without that line.
 
 **3. Change both files.** Take `docker-compose.yml` from the new release (keep the old one as
 `docker-compose.old.yml`), and in `.env` change two lines — the version, and the database directory, to a
-**new empty one** made with `mkdir`:
+**new empty one** made with `mkdir`. If a name appears twice in the file, the **last** line is the one
+that counts:
 
 ```bash
 SERVER_IMAGE=ghcr.io/olegg90/syncserver:<the new version>
@@ -324,13 +326,14 @@ creates its schema there, and the restore then fails on tables that already exis
 ```bash
 docker compose pull
 docker compose up -d db
-until docker compose exec -T db pg_isready -q -h 127.0.0.1; do sleep 1; done
+for i in $(seq 60); do docker compose exec -T db pg_isready -h 127.0.0.1 && break; sleep 1; done
 docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction' < move.dump
 docker compose exec -T db sh -c 'vacuumdb -U "$POSTGRES_USER" -d "$POSTGRES_DB" --analyze-only'
 ```
 
-A silent `pg_restore` is a good one. It restores everything or nothing, so after an error the database is
-still empty: fix the cause and run it again.
+If `accepting connections` never appears, read `docker compose logs db`: *there appears to be PostgreSQL
+data in* means `DB_DIR` still names the old directory. A silent `pg_restore` is a good one. It restores
+everything or nothing, so after an error the database is still empty: fix the cause and run it again.
 
 **5. Start the server.**
 
@@ -349,18 +352,21 @@ it and `move.dump` — which holds the whole database, so do not leave it lying 
 **Going back** is the old compose file, the old `SERVER_IMAGE` and the old `DB_DIR`. Before any device has
 synced with the new one, that is all. After that it returns the server to an earlier moment, so write a
 number above the current one into `restore.epoch` in `STATE_DIR` first, for the reason under
-[Restoring](#by-hand-instead).
+[Restoring](#by-hand-instead). It also stops being whole after a week: the collector then removes blobs
+the new database no longer needs, and the old one may still reference them.
 
-**If the new files are already in place and the database will not start**, nothing is lost: it refused the
-old directory without touching it. Put the old compose file and the old `SERVER_IMAGE` back, and begin at
-step 1. **If only `SERVER_IMAGE` changed**, the server runs but takes no backups, and its log says
-`backup disabled`: it carries the new `pg_dump`, which must match the database. Begin at step 1 there too,
-after putting `SERVER_IMAGE` back.
+**If you changed the files before reading this**, nothing is lost, and there are two ways it shows. With
+both files new, the database will not start: it refused the old directory. With only `SERVER_IMAGE` new,
+the server runs but takes no backups, and its log says `backup disabled`, because its `pg_dump` no longer
+matches the database. Either way put the old `docker-compose.yml` back, **leave `SERVER_IMAGE` as it is** —
+the new server may already have migrated the database, and the old one would then refuse it — run
+`docker compose up -d db`, and go on from step 2.
 
 **Installing from an archive** is the same, with these differences: `.env` is beside the checkout, the
 `docker compose` commands run inside it, and in step 3 the new compose file comes from extracting the new
 archive, followed by `ln -s ../.env .env` in it, so that compose finds the settings. Keep `move.dump`
-outside the checkout, which extracting replaces. Run `deploy-dev-host.sh` only as step 5.
+outside the checkout, which extracting replaces, and keep the old archive: it is where the old compose file
+is. Run `deploy-dev-host.sh` only as step 5.
 
 ---
 
@@ -395,7 +401,8 @@ Two things it does that are worth knowing before you need them:
   an edited script: `. deploy/myhost.env && checkout/tools/deploy-dev-host.sh`. `PUBLISH_PORT` is the
   one almost every host sets.
 
-Upgrading by this route is the same two commands with the new archive.
+Upgrading by this route is the same two commands with the new archive, except when a release
+[moves to a new PostgreSQL](#when-a-release-moves-to-a-new-postgresql).
 
 ---
 

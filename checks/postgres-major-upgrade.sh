@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 fail() { echo "::error::$*" >&2; exit 1; }
 
-# $1 major, $2 volume. Named like the compose service so the commands below read as the manual's.
+# $1 major, $2 volume.
 run_db() {
     docker rm -f pg-upgrade-db >/dev/null 2>&1 || true
     docker run -d --name pg-upgrade-db -p "127.0.0.1:$port:5432" \

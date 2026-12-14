@@ -143,10 +143,12 @@ check(
 );
 
 // The suites prove something about the major they run on, and nothing about the one that ships.
-const ciMajors = [...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(/image:\s*postgres:(\d+)/g)].map((m) => m[1]);
+const ciMajors = new Set([...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(/postgres:(\d+)/g)].map((m) => m[1]));
+check(ciMajors.size > 0, 'ci.yml must pin the postgres major its suites run on, e.g. image: postgres:19');
+if (dbMajor !== undefined) ciMajors.delete(dbMajor);
 check(
-  ciMajors.length > 0 && ciMajors.every((major) => major === dbMajor),
-  `ci.yml runs its suites on postgres ${ciMajors.join(', ')} while ${file} deploys ${dbMajor} — they must be the same major`,
+  dbMajor === undefined || ciMajors.size === 0,
+  `ci.yml names postgres ${[...ciMajors].join(', ')} while ${file} deploys ${dbMajor} — they must be the same major`,
 );
 
 if (problems.length > 0) {

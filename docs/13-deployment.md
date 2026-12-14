@@ -351,7 +351,7 @@ that do are built on Debian: an Alpine cluster opened there meets a different C 
 different collation, and text indexes go wrong without an error. A dump carries no such assumption,
 costs seconds at this size, and leaves the old directory untouched as the way back. So the image, the
 compose file and CI move together in one release, whose notes say it is not a straight pull, and
-`checks/postgres-major-upgrade.sh` walks the operator's steps from the previous major in CI.
+`checks/postgres-major-upgrade.sh` proves in CI that a database of the previous major survives them.
 
 ### The plugin, which is installed with BRAT
 
