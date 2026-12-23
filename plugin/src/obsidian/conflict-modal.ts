@@ -52,7 +52,7 @@ export class ConflictModal extends Modal {
           .setButtonText('Keep the server’s')
           .setTooltip('Delete the copy; the note stays as it is.')
           .onClick(() => {
-            void this.settle(() => this.trashCopy(), 'The server’s version kept; the copy is in the trash.');
+            void this.settle(() => this.trashCopy(), 'The note stays as it is; the copy is in the trash.');
           }),
       )
       .addButton((b) =>
@@ -63,7 +63,11 @@ export class ConflictModal extends Modal {
           .onClick(() => {
             void this.settle(async () => {
               await this.app.vault.modifyBinary(this.note, await this.app.vault.readBinary(this.copy));
-              await this.trashCopy();
+              await this.trashCopy().catch((e: unknown) => {
+                // The note is written by now, so the comparison on screen is no longer true of it.
+                this.close();
+                throw new Error(`your version is in the note, but the copy is left: ${errorText(e)}`);
+              });
             }, 'Your version kept; it goes up with the next sync, and the server’s stays in the history.');
           }),
       )
@@ -114,19 +118,8 @@ export class ConflictModal extends Modal {
     }
   }
 
-  /**
-   * The copy, into the trash. When it will not go the screen is drawn again before saying so: “Keep
-   * mine” has already written the note by then, and the old comparison would still call that text the
-   * server's.
-   */
-  private async trashCopy(): Promise<void> {
-    try {
-      await trashFile(this.app.fileManager, this.app.vault, this.copy);
-    } catch (e) {
-      // The refusal is the news; a redraw that fails as well must not replace it.
-      await this.onOpen().catch(() => undefined);
-      throw e;
-    }
+  private trashCopy(): Promise<void> {
+    return trashFile(this.app.fileManager, this.app.vault, this.copy);
   }
 
   /** One way out: do it, say so, and close — or say what stopped it and stay open. */
