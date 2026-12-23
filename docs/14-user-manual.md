@@ -222,6 +222,10 @@ in the file tree, or the command *Resolve the conflict on this note* (#448). It 
   with the next sync, and the server's version stays in the note's history;
 - **Merge by hand** — both open side by side; delete the copy when you are done.
 
+If the trash refuses the copy, a notice says so and the conflict is not resolved: delete the copy by hand,
+or choose another trash under **Deleted files** in Obsidian's settings and try again. After **Keep mine**
+the note already holds your version by then.
+
 A file that is not text — a PDF, an image — is not compared line by line; the screen gives both sizes.
 
 The copy carries a red **`conflict`** badge in the file tree, and every folder above it a dot, until the

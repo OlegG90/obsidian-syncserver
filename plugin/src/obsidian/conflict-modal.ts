@@ -12,6 +12,7 @@
 import { Modal, Notice, Setting, type App, type TFile } from 'obsidian';
 import { folded, isText, lineDiff } from '../conflict.js';
 import { errorText } from '../error-text.js';
+import { trashFile } from './trash.js';
 
 /** What the screen says each side is. The note holds the server's version; the copy holds this device's. */
 const SERVER = 'the server’s version — in the note';
@@ -51,7 +52,7 @@ export class ConflictModal extends Modal {
           .setButtonText('Keep the server’s')
           .setTooltip('Delete the copy; the note stays as it is.')
           .onClick(() => {
-            void this.settle(() => this.trash(this.copy), 'The server’s version kept; the copy is in the trash.');
+            void this.settle(() => this.trashCopy(), 'The note stays as it is; the copy is in the trash.');
           }),
       )
       .addButton((b) =>
@@ -62,7 +63,11 @@ export class ConflictModal extends Modal {
           .onClick(() => {
             void this.settle(async () => {
               await this.app.vault.modifyBinary(this.note, await this.app.vault.readBinary(this.copy));
-              await this.trash(this.copy);
+              await this.trashCopy().catch((e: unknown) => {
+                // The note is written by now, so the comparison on screen is no longer true of it.
+                this.close();
+                throw new Error(`your version is in the note, but ${errorText(e)}`);
+              });
             }, 'Your version kept; it goes up with the next sync, and the server’s stays in the history.');
           }),
       )
@@ -113,13 +118,8 @@ export class ConflictModal extends Modal {
     }
   }
 
-  /**
-   * To the trash the person chose in Obsidian's settings — `trashFile` honours it, and is `@since 1.6.6`.
-   * This plugin's floor is 1.5.0, where the system trash is what deleting a file did.
-   */
-  private async trash(file: TFile): Promise<void> {
-    if (typeof this.app.fileManager.trashFile === 'function') await this.app.fileManager.trashFile(file);
-    else await this.app.vault.trash(file, true);
+  private trashCopy(): Promise<void> {
+    return trashFile(this.app.fileManager, this.app.vault, this.copy);
   }
 
   /** One way out: do it, say so, and close — or say what stopped it and stay open. */
