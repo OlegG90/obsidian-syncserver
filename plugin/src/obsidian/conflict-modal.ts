@@ -66,7 +66,7 @@ export class ConflictModal extends Modal {
               await this.trashCopy().catch((e: unknown) => {
                 // The note is written by now, so the comparison on screen is no longer true of it.
                 this.close();
-                throw new Error(`your version is in the note, but the copy is left: ${errorText(e)}`);
+                throw new Error(`your version is in the note, but ${errorText(e)}`);
               });
             }, 'Your version kept; it goes up with the next sync, and the server’s stays in the history.');
           }),
