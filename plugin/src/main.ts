@@ -172,7 +172,7 @@ export default class SyncServerPlugin extends Plugin {
   /** The glyph last drawn on the ribbon, so an unchanged phase does not redraw it. */
   private paintedIcon: string | undefined;
   private passNotice!: PassNotice;
-  /** The four ways this device's grip on the account changes, and the only writer of `data.connection`. */
+  /** The five ways this device's grip on the account changes, and the only writer of `data.connection`. */
   private held!: SessionHold;
   private statusBar: HTMLElement | undefined;
   /** The glanceable surface that renders on a phone, which the status bar does not. */
@@ -1197,9 +1197,7 @@ export default class SyncServerPlugin extends Plugin {
     const conn = this.data.connection;
     if (!conn || serverUrl === conn.serverUrl) return;
 
-    // Moving servers is a resume with one field changed — which is why `resume` takes the session
-    // rather than the URL: the two callers stop being two blocks that must be kept in step.
-    await this.held.resume(session.create({ ...conn, serverUrl }, this.transport));
+    await this.held.move(session.create({ ...conn, serverUrl }, this.transport));
   }
 
   /**

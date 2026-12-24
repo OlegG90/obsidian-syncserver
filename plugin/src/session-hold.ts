@@ -1,15 +1,18 @@
 /**
- * What this device is holding an account by, and the four ways that changes.
+ * What this device is holding an account by, and the five ways that changes.
  *
  * `BoundVault` is one opening of one vault; this is its longer-lived twin — one device's grip on one
- * account, which outlives every opening and is what a restart finds waiting. Four acts change it and
+ * account, which outlives every opening and is what a restart finds waiting. Five acts change it and
  * nothing else may:
  *
  * - **take** — a session was just opened for the first time on this device: a fresh account, a
  *   recovery, or a pairing. The sync ledger is emptied, because a vault reached this way may hold
  *   nothing or an old copy of everything, and only adoption can tell which (docs/07);
  * - **resume** — a connection that was already written down becomes a session again. Nothing is
- *   emptied: this device's ledger describes the vault it is still looking at;
+ *   written: the file already says exactly this, the ledger in it runs to megabytes in a
+ *   large vault, and Obsidian's start waits for this;
+ * - **move** — the same account at another address. The connection is written and the ledger is not
+ *   emptied: it describes the vault this device is still looking at;
  * - **keep** — the connection changed under a live session. One thing does this: a passphrase change
  *   re-wraps the seed, and a file left holding the old envelope asks for a passphrase that no longer
  *   opens anything;
@@ -68,8 +71,10 @@ export interface HoldDeps {
 export interface SessionHold {
   /** A session opened here for the first time: connecting, recovering, or pairing. */
   take(s: Session): Promise<void>;
-  /** A connection already written down, made into a session again. */
+  /** The connection as it is already written down, made into a session again. Writes nothing. */
   resume(s: Session): Promise<void>;
+  /** The same account at another address: the connection is written, the ledger stays. */
+  move(s: Session): Promise<void>;
   /** The connection changed under a live session; nothing else moves. */
   keep(s: Session): Promise<void>;
   /** Let go of the account locally. The caller does whatever must happen on the server first. */
@@ -82,12 +87,13 @@ export const openSessionHold = (deps: HoldDeps): SessionHold => {
    *
    * The session goes in before the socket opens, because the socket asks for its access token; and
    * the record is saved before the phase says `idle`, because a surface reading "up to date" over a
-   * file that still describes the previous account is a lie a person acts on.
+   * file that still describes the previous account is a lie a person acts on. No record means the file
+   * already says it, which is not the same as a record of `undefined`: that one erases.
    */
-  const settle = async (s: Session | undefined, what: HoldRecord, phase: SyncPhase): Promise<void> => {
+  const settle = async (s: Session | undefined, what: HoldRecord | undefined, phase: SyncPhase): Promise<void> => {
     await deps.push('stop');
     deps.hold(s);
-    await deps.record(what);
+    if (what) await deps.record(what);
     deps.phase(phase);
     if (s) await deps.push('start');
   };
@@ -95,7 +101,9 @@ export const openSessionHold = (deps: HoldDeps): SessionHold => {
   return {
     take: (s) => settle(s, { connection: s.connection, state: 'empty' }, { kind: 'idle' }),
 
-    resume: (s) => settle(s, { connection: s.connection }, { kind: 'locked' }),
+    resume: (s) => settle(s, undefined, { kind: 'locked' }),
+
+    move: (s) => settle(s, { connection: s.connection }, { kind: 'locked' }),
 
     // The one act that is not a transition: the session keeps running, the phase keeps saying what it
     // said, and only the file changes. Routing it through `settle` would stop and restart a healthy
