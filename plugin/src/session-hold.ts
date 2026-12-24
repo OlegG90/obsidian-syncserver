@@ -87,7 +87,8 @@ export const openSessionHold = (deps: HoldDeps): SessionHold => {
    *
    * The session goes in before the socket opens, because the socket asks for its access token; and
    * the record is saved before the phase says `idle`, because a surface reading "up to date" over a
-   * file that still describes the previous account is a lie a person acts on.
+   * file that still describes the previous account is a lie a person acts on. No record means the file
+   * already says it, which is not the same as a record of `undefined`: that one erases.
    */
   const settle = async (s: Session | undefined, what: HoldRecord | undefined, phase: SyncPhase): Promise<void> => {
     await deps.push('stop');
