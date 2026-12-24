@@ -1,5 +1,5 @@
 /**
- * The four acts, and the order they happen in.
+ * The five acts, and the order they happen in.
  *
  * Both halves were untestable before: the rule lived as six re-typed lines inside a 1228-line class
  * that imports `obsidian` at run time, so nothing could ask it a question. What is asked here is the
@@ -76,29 +76,34 @@ describe('taking a session', () => {
 });
 
 describe('resuming a connection already written down', () => {
-  it('leaves the ledger alone — this device is still looking at the same vault', async () => {
+  /** Every start of Obsidian waits for this, and the file it would write holds the whole ledger. */
+  it('writes nothing, because nothing changed', async () => {
     const r = recorder();
     await openSessionHold(r.deps).resume(sessionWith(connection()));
-    assert.deepEqual(r.records, [{ connection: r.records[0]!.connection }], 'no state key at all');
-    assert.equal('state' in r.records[0]!, false);
+    assert.deepEqual(r.records, []);
   });
 
   it('comes back locked, not idle — the seed was never written down', async () => {
     const r = recorder();
-    await openSessionHold(r.deps).resume(sessionWith(connection()));
-    assert.deepEqual(r.calls, ['push:stop', 'hold', 'record', 'phase:locked', 'push:start']);
+    const s = sessionWith(connection());
+    await openSessionHold(r.deps).resume(s);
+    assert.deepEqual(r.calls, ['push:stop', 'hold', 'phase:locked', 'push:start']);
+    assert.equal(r.held(), s);
   });
+});
 
-  /**
-   * Moving to another server is this act with one field changed, which is the point of taking a
-   * session rather than a URL: the difference between the two callers stops being two blocks.
-   */
-  it('is also how a device moves to another server', async () => {
+describe('moving to another server', () => {
+  it('writes the new address and leaves the ledger alone — it is still the same vault', async () => {
     const r = recorder();
     const moved = connection({ serverUrl: 'https://elsewhere.test' });
-    await openSessionHold(r.deps).resume(sessionWith(moved));
-    assert.equal(r.records[0]!.connection?.serverUrl, 'https://elsewhere.test');
-    assert.equal(r.calls[0], 'push:stop', 'the old socket is closed before the new address is written');
+    await openSessionHold(r.deps).move(sessionWith(moved));
+    assert.deepEqual(r.records, [{ connection: moved }], 'no state key at all');
+  });
+
+  it('closes the old socket first, and comes back locked', async () => {
+    const r = recorder();
+    await openSessionHold(r.deps).move(sessionWith(connection()));
+    assert.deepEqual(r.calls, ['push:stop', 'hold', 'record', 'phase:locked', 'push:start']);
   });
 });
 
@@ -131,7 +136,7 @@ describe('releasing', () => {
   });
 });
 
-describe('the invariant, across all four', () => {
+describe('the invariant, across all five', () => {
   /**
    * The one #303 broke, stated once. A device's identity and its private account of what it has
    * synced are written by the same call or not at all — never one without the other.
@@ -143,6 +148,7 @@ describe('the invariant, across all four', () => {
 
     await hold.take(s);
     await hold.resume(s);
+    await hold.move(s);
     await hold.keep(s);
     await hold.release();
 
@@ -151,6 +157,6 @@ describe('the invariant, across all four', () => {
       const moved = rec.state === 'erase' ? rec.connection === undefined : rec.connection !== undefined;
       assert.ok(moved, `state ${rec.state} without the matching connection`);
     }
-    assert.equal(r.records.length, 4, 'every act writes exactly once');
+    assert.equal(r.records.length, 4, 'every act but resuming writes exactly once');
   });
 });

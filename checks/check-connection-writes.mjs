@@ -92,7 +92,7 @@ if (problems.length > 0) {
   console.error('the connection is written outside the one module that owns it:');
   for (const p of problems) console.error(`  - ${p}`);
   console.error(
-    `\nUse the hold in ${OWNER}: take, resume, keep or release. Writing the field here means the\n` +
+    `\nUse the hold in ${OWNER}: take, resume, move, keep or release. Writing the field here means the\n` +
       'connection can move without the sync ledger, which is what #303 was.',
   );
   process.exit(1);
