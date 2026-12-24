@@ -108,7 +108,7 @@ Requires **PostgreSQL 18+** and **Node 26+**.
 ```bash
 npm ci
 npm run db:reset          # drop the dev database, apply schema.sql + tests.sql, sweep var/tmp
-npm test                  # every workspace, after asserting one version across all six manifests
+npm test                  # the repository's own checks (`npm run check`), then every workspace
 npm run check:compose     # assert the shape the deployment depends on
 npm run clean             # remove what a build reproduces; prints what it would not touch
 ```

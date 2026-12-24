@@ -16,7 +16,8 @@
   "scripts": {
     "db:reset": "./tools/db-reset.sh",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run check:version && npm run check:citations && npm run check:schemas && npm run check:route-bodies && npm run check:names && npm run check:registration && npm run check:config-scope && npm run check:connection-writes && npm run check:thenables && npm run check:sections && npm run check:tsc && npm run test --workspaces --if-present",
+    "test": "npm run check && npm run test --workspaces --if-present",
+    "check": "node checks/run-all.mjs",
     "check:compose": "node checks/check-compose.mjs",
     "check:version": "node checks/check-version.mjs",
     "check:docblocks": "node checks/check-docblocks.mjs",
