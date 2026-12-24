@@ -380,7 +380,7 @@ just to build what it runs.
 - [x] **Publish the image from CI to a registry**, on a version tag rather than on every push to `main`
       — one image per released version, matching the single version across six manifests (D-111), and
       tagged by commit as well so a running container can be traced to a build. The runners are x86-64,
-      which is the platform the trap is about. `docker-publish.yml` does this on a `v*` tag.
+      which is the platform the trap is about. `docker-publish.yml` does this on a version tag.
 - [x] **`docker compose pull` replaces `docker compose build`** in the procedure, with the image
       pinned to a version. `latest` is not used: a server updated a few times a year must be able to
       say what it is running, and to go back. The local-build path survives as `docker-compose.dev.yml`.

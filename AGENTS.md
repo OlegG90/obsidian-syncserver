@@ -23,6 +23,45 @@ comments explain themselves; nothing else states a contract.
 - `docs/` carries the **current** state only — no changelogs, no "previously", no audit
   history. Git already keeps that.
 
+## Workflow
+
+Every change goes through a branch and a pull request; nothing is committed to `main` directly.
+
+0. **Record first, then do.** The task has a ticket on the board before the first edit: `todo`, with a
+   description and acceptance criteria. Set it to `progress` before starting. No ticket, no work; a small
+   fix needs one line. Work found on the way gets a ticket of its own. A GitHub issue gets a ticket that
+   links to it: the issue is the report, the ticket is where the work stands.
+1. **Requirements.** Work out what is asked for, what it changes for the user, and what is unclear. Compare
+   it with `docs/` and with what the code already does. Ask before writing code.
+2. **Sync:** `git fetch`, switch to `main`, `git pull --ff-only`. If the checkout has uncommitted changes,
+   stop and ask; never stash or discard them silently.
+3. **Branch** from the updated `main`: `feat/…`, `fix/…`, `docs/…`, `ci/…`, `chore/…`, `release/…`.
+4. **Implement** on that branch, with the tests and the `docs/` change the sections below ask for.
+5. **Review** the branch diff for bugs, against `docs/` and the security invariants, and fix what the
+   review confirms.
+6. **Simplify:** a quality pass over the diff, with no change in behaviour.
+7. **Pull request** against `main`, never against another branch: a stacked one merges into that branch
+   and its work never reaches `main`. Say what changed and why, how it was verified and what was not, and
+   any breaking change; `Closes #N` when there is an issue. The checks must be green; a red one is fixed,
+   not bypassed.
+8. **Merging is the maintainer's call.** Before anything that depends on a merge (a tag, deleting a
+   branch), check that `gh pr view <n> --json state` says `MERGED` and that the change is in `main`. After
+   the merge, sync `main`, delete the branch and set the ticket to `done`.
+
+Dependabot's pull requests need no ticket unless they need changes in the code. The checks do not run
+`docker-publish.yml`: an update of an action used only there shows its effect at the next release.
+
+A release is made only when the maintainer asks: a `release/…` pull request that bumps the version
+(D-111), then, once it is merged, a tag on the merged commit. The tag is the version, with no `v`.
+
+A milestone closes when the maintainer has walked its scenario on real devices, not when the checks pass.
+
+### Board
+
+The tickets are in the maintainer's vault, in Ukrainian:
+`40 Проєкти/Obsidian-Projects/SyncServer/Milestones`. They carry status and never a rule; rules are in
+`docs/`. Without access to the vault, say in the pull request which ticket it needs.
+
 ## Layout
 
 | Path | What it is |
@@ -34,8 +73,8 @@ comments explain themselves; nothing else states a contract.
 | `server/db/migrations/` | the same changes as steps for a database that already exists, applied by the server at start (D-132) |
 | `server/db/tests.sql` | negative tests for the schema, run inside a transaction that ends in `ROLLBACK` |
 | `plugin/` | the Obsidian plugin: one bundle for Electron and a Capacitor WebView |
-| `checks/` | the repository's own tests: one version across six manifests, `D-N` kept apart from `#N`, docblocks above their code, no workspace redeclaring a `shared` export, a registration Obsidian keeps taking only constants, nothing Obsidian draws handed to a promise, every section of the window drawn by a screen, the `tsc` every script runs being the TypeScript the manifest asks for, a compose file still shaped the way `docs/13` promises. Run by `npm test` and by CI — except `schema-equivalence.sh`, which needs a database and runs in CI's server job, and `postgres-major-upgrade.sh`, which needs Docker and runs in its image job |
-| `tools/` | things a person picks up: database reset, packing a deployment archive, deploying, smoke-walking a server. Nothing in CI runs these |
+| `checks/` | the repository's own tests: one version across six manifests, `D-N` kept apart from `#N`, docblocks above their code, no workspace redeclaring a `shared` export, a registration Obsidian keeps taking only constants, nothing Obsidian draws handed to a promise, every section of the window drawn by a screen, the `tsc` every script runs being the TypeScript the manifest asks for, a compose file still shaped the way `docs/13` promises. `run-all.mjs` runs every `check-*.mjs` it finds, for `npm test` and for CI, so a new one needs only that name. The two shell scripts have jobs of their own: `schema-equivalence.sh` needs a database and runs in CI's server job, and `postgres-major-upgrade.sh` needs Docker and runs in its image job |
+| `tools/` | things a person picks up: database reset, packing a deployment archive, deploying, smoke-walking a server. CI runs only `db-reset.sh` and `clean.sh` of these |
 
 ## What is safe to delete
 
@@ -72,7 +111,8 @@ effect.
 
 ```bash
 npm run db:reset      # drop the dev database, apply schema.sql + tests.sql, report assertions
-npm test              # every workspace's tests
+npm run check         # every checks/check-*.mjs
+npm test              # those, then every workspace's tests
 npm run typecheck     # every workspace, including test-only tsconfigs
 npm run test:live     # plugin tests against a REAL server it starts itself
 npm run clean         # remove what a build reproduces; prints what it would not touch

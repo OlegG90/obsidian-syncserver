@@ -1,0 +1,28 @@
+# Known vulnerabilities in the npm packages. Weekly as well as on every change, because an
+# advisory is published without anything here moving. Development dependencies count: they build
+# the bundle that holds a vault's keys.
+name: audit
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  npm:
+    name: known vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # One lockfile covers all four workspaces, and reading it needs no install.
+      - run: npm audit --audit-level=moderate

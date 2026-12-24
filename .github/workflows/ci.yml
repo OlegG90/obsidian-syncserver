@@ -1,6 +1,6 @@
 # The suites, run where nobody has to remember to run them.
 #
-# Three jobs rather than one, because they fail for different reasons and the difference is
+# Several jobs rather than one, because they fail for different reasons and the difference is
 # worth seeing at a glance: the checks need no database, the server suite needs one, and the
 # plugin's live suite needs its own — it starts a real server and talks to it over HTTP,
 # which is the only thing that proves client, keys and server agree.
@@ -15,6 +15,9 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 # A new push to a pull request makes the run still going on it worthless: it tests a commit
 # nobody will merge, and the live suite alone holds a runner for up to twenty minutes. Dependabot
@@ -46,40 +49,56 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      # Before the typecheck, which would pass on the wrong TypeScript just as well.
-      - run: node checks/check-tsc.mjs
+      # Every `checks/check-*.mjs`, found by name, so a new one cannot be left out here. Why each
+      # exists is at the top of its file. Before the typecheck, which would pass on the wrong
+      # TypeScript just as well (`check-tsc.mjs`).
+      - run: npm run check
       - run: npm run typecheck
       # The console's own tests. They live in this job rather than the server one because
       # they need no database — the only judgement in that workspace is what a line under a
       # login says, and that is a pure function.
       - run: npm test --workspace @syncserver/console
-      # One version across six manifests (D-111), and a compose file that still says what
-      # docs/13 promises it says.
-      - run: node checks/check-version.mjs
-      - run: node checks/check-compose.mjs
-      # Prose is load-bearing here, so a docblock that has drifted off its function is wrong
-      # in the way a reader trusts rather than merely untidy (D-84).
-      - run: node checks/check-docblocks.mjs
-      # `D-N` is a decision and `#N` is a GitHub issue, which used to be one notation for both
-      # until they collided outright — D-111 and D-114 through D-119 are issue numbers too.
-      - run: node checks/check-citations.mjs
-      # One workspace, one name, two things — how a second `OpenedVault` reached a release.
-      - run: node checks/check-names.mjs
-      # A route states its body twice, and nothing tied the generic to the options (issue #483).
-      - run: node checks/check-route-bodies.mjs
-      # What Obsidian records ONCE must be a constant. The phase went into the ribbon's title, then
-      # into its icon, and both reached a release — a phone was offered "Sync: not connected" beside a
-      # vault that had synced.
-      - run: node checks/check-registration.mjs
-      # Nothing Obsidian draws is handed to a promise. 1.14 made every Setting and component a
-      # thenable, and `.catch(() => setting.setDesc(…))` froze the application for good (#440).
-      - run: node checks/check-thenables.mjs
-      # A section of the window nobody draws is a feature nobody can reach (issue #519).
-      - run: node checks/check-sections.mjs
+
+  # `npm run clean` answers "may I delete this" by doing it (AGENTS.md), and the half that matters
+  # is what it leaves: `var/` and `deploy/` are data no build brings back, and git ignores them, so
+  # nothing else here would notice them go.
+  clean:
+    name: clean removes the builds and nothing else
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: build everything clean removes, and put down what it must keep
+        run: |
+          set -euo pipefail
+          npm run build --workspace @syncserver/server --workspace @syncserver/console
+          node plugin/esbuild.mjs --out dist/plugin
+          mkdir -p server/var/tmp server/var/blobs server/var/backups deploy
+          touch server/var/tmp/residue server/var/blobs/kept server/var/backups/kept server/var/restore.epoch deploy/kept
+          for d in server/dist console/dist shared/types dist; do test -d "$d"; done
+      - run: npm run clean
+      - name: the builds are gone; the data, the dependencies and the sources are not
+        run: |
+          set -euo pipefail
+          for d in server/dist console/dist shared/types dist server/var/tmp; do
+            [ ! -e "$d" ] || { echo "::error::clean left $d"; exit 1; }
+          done
+          for f in server/var/blobs/kept server/var/backups/kept server/var/restore.epoch deploy/kept node_modules; do
+            [ -e "$f" ] || { echo "::error::clean removed $f"; exit 1; }
+          done
+          test -z "$(git status --porcelain)"
+      - name: and everything builds again
+        run: |
+          npm run build --workspace @syncserver/server --workspace @syncserver/console
+          node plugin/esbuild.mjs --out dist/plugin
 
   # The runtime image is BUILT here, and the reason is `pg_dump`. The static check next door
   # only proves two numbers agree in two files; whether the pinned package actually exists in
-  # the pinned Alpine release is a fact only a build knows, and learning it at `v*` tag time —
+  # the pinned Alpine release is a fact only a build knows, and learning it at release time —
   # or on the NAS — is learning it too late. `postgresql19-client` is in Alpine 3.25 and not in
   # 3.24, which is exactly the kind of thing that moves.
   image:
