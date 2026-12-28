@@ -12,7 +12,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
  *
  * The parser below takes any body that is not JSON as a stream, and registered on the app it did so for
  * every route: a JSON route sent `text/plain` received a stream where it read fields. Scoped, it reaches
- * these routes and no others, and the rest answer such a body `415` as Fastify does. Hooks and decorators
+ * these routes and no others, and the rest answer such a body `415` (`app.ts`). Hooks and decorators
  * added to the app still reach routes in a child scope, so nothing else about these routes changes.
  */
 export const registerBlobRoutes = (app: FastifyInstance, db: Db, store: BlobStore, service: BlobService): void => {
@@ -32,6 +32,10 @@ const blobRoutes = (app: FastifyInstance, db: Db, store: BlobStore, service: Blo
   // hashes the bytes and verifies them against the address in the URL, and refuses a
   // mismatch (D-42). A declared type it had to trust could only ever be wrong. JSON is still
   // matched first by Fastify's own parser, so nothing about the rest of the protocol moves.
+  //
+  // The app's catch-all, which refuses such a body, is inherited by this scope and has to be removed first:
+  // Fastify takes one parser per type.
+  app.removeContentTypeParser('*');
   app.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
 
   /**
