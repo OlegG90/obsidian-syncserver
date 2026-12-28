@@ -162,6 +162,31 @@ describe('what the boundary leaves as it was', () => {
     assert.notEqual(blob.statusCode, 500, blob.body);
   });
 
+  it('takes a request with no bytes as one with no body, whatever media type it declares', async () => {
+    // A phone could not empty its trash: Obsidian's `requestUrl` on Android declares a type on a `DELETE`
+    // that carries nothing, and the desktop does not.
+    for (const type of ['application/x-www-form-urlencoded', 'application/octet-stream', 'text/plain']) {
+      for (const framing of [{ 'content-length': '0' }, { 'transfer-encoding': 'chunked' }, {}]) {
+        const r = await app.inject({
+          method: 'DELETE',
+          url: `/vaults/${vaultId}/trash`,
+          headers: { authorization: `Bearer ${token}`, 'content-type': type, ...framing },
+        });
+        assert.equal(r.statusCode, 200, `${type} ${JSON.stringify(framing)}: ${r.body}`);
+      }
+    }
+
+    // Bytes that are there are still judged, on the same route.
+    const r = await app.inject({
+      method: 'DELETE',
+      url: `/vaults/${vaultId}/trash`,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/x-www-form-urlencoded' },
+      payload: 'a=1',
+    });
+    assert.equal(r.statusCode, 415, r.body);
+    assert.equal(r.json().error, 'unsupported_media_type');
+  });
+
   it('answers JSON that does not parse in the shape every other refusal has', async () => {
     const r = await send('PUT', `/vaults/${vaultId}`, '{"name_enc":', token, 'application/json');
     assert.equal(r.statusCode, 400);

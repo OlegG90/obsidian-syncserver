@@ -1,5 +1,5 @@
 import fastifyJwt from '@fastify/jwt';
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify';
+import Fastify, { errorCodes, type FastifyError, type FastifyInstance } from 'fastify';
 import type { HealthResponse } from '@syncserver/shared';
 import { schemaVersion } from './schema.js';
 import { registerProblemRecorder } from './sync-problems.js';
@@ -106,6 +106,15 @@ export const buildApp = async (db: Db, cfg: Config, deps: EventsHub | AppDeps = 
     const reading = BODY_REFUSALS[error.code];
     if (reading) return reply.code(reading.status).send({ error: reading.error, detail: error.message });
     return reply.send(error);
+  });
+
+  // **No bytes is no body, whatever media type was declared.** A phone emptying the trash got `415`:
+  // Obsidian's `requestUrl` on Android can declare a type on a `DELETE` that carries nothing, and Fastify
+  // judges the type before it looks for a body. The client cannot take back a header it never set, so the
+  // server asks the question that matters. A body that is there and is not JSON is still refused.
+  app.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, payload, done) => {
+    if (payload.length === 0) return done(null, undefined);
+    done(new errorCodes.FST_ERR_CTP_INVALID_MEDIA_TYPE());
   });
 
   // The database, where a guard can reach it. `requireAuth` has to ask whether the caller's device is
