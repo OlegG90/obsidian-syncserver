@@ -33,7 +33,8 @@ const blobRoutes = (app: FastifyInstance, db: Db, store: BlobStore, service: Blo
   // mismatch (D-42). A declared type it had to trust could only ever be wrong. JSON is still
   // matched first by Fastify's own parser, so nothing about the rest of the protocol moves.
   //
-  // The app's own catch-all, which refuses a body that is not JSON, is inherited here and goes first.
+  // The app's catch-all, which refuses such a body, is inherited by this scope and has to be removed first:
+  // Fastify takes one parser per type.
   app.removeContentTypeParser('*');
   app.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
 

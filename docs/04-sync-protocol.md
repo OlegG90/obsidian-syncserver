@@ -240,8 +240,8 @@ clients read them. A token is judged before the shape: a body of the wrong shape
 that cannot be read at all is refused earlier still, token or not — `400 invalid_request` for JSON that does
 not parse, `413 body_too_large`, and `415 unsupported_media_type` for a body that is not JSON, which only the
 blob routes take, as the bytes of the blob. A request that carries no bytes has no body, whatever media type
-it declares: Obsidian on Android can declare one on a `DELETE` that sends nothing. Path and query parameters are the route's own to check, since a
-malformed id is answered as one that names nothing (`404`, D-20).
+it declares: Obsidian on Android can declare one on a `DELETE` that sends nothing. Path and query parameters
+are the route's own to check, since a malformed id is answered as one that names nothing (`404`, D-20).
 
 ```
 GET    /vaults/{vault_id}                → {root_node_id, head_rev,
