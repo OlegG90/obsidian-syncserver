@@ -12,17 +12,17 @@
     "test": "tsx --conditions=source --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
-    "@fastify/jwt": "^10.2.9",
-    "@noble/hashes": "^2.4.0",
-    "@fastify/websocket": "^11.3.7",
+    "@fastify/jwt": "^10.2.10",
+    "@noble/hashes": "^2.5.1",
+    "@fastify/websocket": "^11.3.8",
     "@syncserver/shared": "*",
-    "fastify": "^5.12.8",
+    "fastify": "^5.12.10",
     "pg": "^8.23.1",
-    "ws": "^8.23.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.16"
   }
 }
